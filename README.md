@@ -9,18 +9,21 @@ state across all forks and time. v0.1 is the machine only:
 
 Four machines slapped into one box with low-tech interconnects:
 
-- **CPU**: quad-core, 250 KHz per core, on **cascading clocks** —
-  all slightly out of phase (fixed quarter-period offsets, so
-  replay stays deterministic). The core in the slot
-  (`src/machine.rs`, trait `Cpu`) is **beebjit's 6502**
-  (interpreter driver), fetched from wbic16/beebjit — the full
-  6502 environment held in the Exocortex — and vendored under
-  `csrc/beebjit/` (Chris Evans, GPLv3; see
-  `csrc/beebjit/UPSTREAM.md`). Bux drives it through the
-  `csrc/bux6502.c` shim: flat 64 KB RAM per machine, a
-  stop-cycles timer, no BBC machine around it. Because the core
-  is GPLv3, the combined work is distributed under GPLv3 terms.
-  The NOP-sled placeholder remains as a fallback core.
+- **CPU**: quad-core, 256 KHz per core (262,144 Hz — powers of
+  two throughout the founding box; 2^20 cycles/sec across the
+  quad), on **cascading clocks** — all slightly out of phase
+  (fixed quarter-period offsets, so replay stays deterministic).
+  The core in the slot (`src/machine.rs`, trait `Cpu`) is **our
+  own clean-room NMOS 6502** (`src/cpu6502.rs`, MIT, Copyright
+  (c) Phext, Inc.), written from published behavioral facts only
+  — the MCS6500 family documentation and the standard public
+  opcode matrix — and proven against the public acceptance
+  suites: Klaus Dormann's 6502 functional test (success trap at
+  $3469) and Tom Harte's SingleStepTests (51,200 per-instruction
+  cases, all passing, documented and undocumented alike),
+  differentially checked against a reference core run as an
+  oracle before that core was retired from the tree. The
+  NOP-sled placeholder remains as the pre-install boot default.
 - **RAM**: 256 KB total, 64 KB per machine (private, not shared).
 - **Display**: 560x384 — four multiplexed 280x192 screens in a
   2x2 grid, rendered as a high-res CRT with phosphor persistence.

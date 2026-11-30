@@ -120,11 +120,12 @@ impl Machine {
         self.ram[start..start + bytes.len()].copy_from_slice(bytes);
     }
 
-    /// Install the real 6502: beebjit's interpreter core,
-    /// executing directly against this machine's RAM.
-    pub fn install_beebjit(&mut self) {
-        let ptr = self.ram.as_mut_ptr();
-        self.cpu = Box::new(crate::beebjit_cpu::BeebjitCpu::new(ptr));
+    /// Install our own clean-room 6502 core (MIT), reset
+    /// against this machine's RAM (vector at $FFFC).
+    pub fn install_cpu6502(&mut self) {
+        let mut cpu = crate::cpu6502::Cpu6502::new();
+        cpu.reset(&self.ram);
+        self.cpu = Box::new(cpu);
     }
 
     pub fn cpu_name(&self) -> &'static str {
@@ -174,8 +175,8 @@ mod tests {
     #[test]
     fn machine_ticks_and_counts() {
         let mut m = Machine::new(0);
-        m.run_cycles(250_000);
-        assert_eq!(m.cycles(), 250_000);
+        m.run_cycles(262_144);
+        assert_eq!(m.cycles(), 262_144);
     }
 
     #[test]

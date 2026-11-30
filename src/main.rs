@@ -1,10 +1,10 @@
 //! Bux v0.1 front-end (headless): boot the KVM Frankenstein —
-//! four machines, each with the real beebjit 6502 installed —
+//! four machines, each with our clean-room 6502 installed —
 //! run one second of machine time, prove each core executed
 //! (the 1..=255 known-answer sum in its RAM), and write a QC
 //! still of the phosphor CRT to bux-frame.pgm.
 
-use bux::beebjit_cpu::SUM_PROG;
+use bux::cpu6502::SUM_PROG;
 use bux::{Bux, CPU_HZ, MACHINES};
 
 fn main() {
@@ -20,7 +20,7 @@ fn main() {
     for m in &mut bux.machines {
         m.load(0x0600, SUM_PROG);
         m.load(0xFFFC, &[0x00, 0x06]);
-        m.install_beebjit();
+        m.install_cpu6502();
         println!(
             "  machine {}: cpu={} drive={} ({} bytes)",
             m.id,

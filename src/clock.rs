@@ -1,4 +1,4 @@
-//! Cascading clocks: four 250 KHz clocks, all slightly out of
+//! Cascading clocks: four 256 KHz clocks, all slightly out of
 //! phase with each other — the way four real machines in one box
 //! would actually run. The phase offsets are fixed constants of
 //! the design (a quarter period apart), so the interleave is
@@ -78,7 +78,7 @@ mod tests {
         let mut sched = Scheduler::new();
         let events = sched.due_events(&machines, 1.0);
         // Phase shifts move cycle instants by <1 cycle; over a
-        // whole second each machine is due its full 250,000
+        // whole second each machine is due its full 262,144
         // cycles (the last machine's final cycle lands a quarter
         // period past the boundary and is carried, not lost —
         // within one cycle either way).

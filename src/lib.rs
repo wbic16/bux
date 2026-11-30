@@ -1,20 +1,20 @@
 //! Bux v0.1 — the basic 4x machine.
 //!
 //! Four Apple II-class machines slapped into one box with low-tech
-//! interconnects: quad 6502-class CPUs at 250 KHz on cascading
+//! interconnects: quad 6502-class CPUs at 256 KHz (262,144 Hz) on cascading
 //! clocks (all slightly out of phase), four 280x192 screens
 //! multiplexed into one 560x384 phosphor CRT, one keyboard with
 //! automatic KVM switching, four joysticks, one 1.2 MB floppy
 //! drive per CPU, multiplexed audio, and a universal frame
 //! selector backed by libphext on the simulator side.
 //!
-//! The CPU core is a slot: `machine::Cpu` is the trait Will's
-//! exocortical 6502 emulator implements when it moves in. The
-//! placeholder core shipped here executes a NOP sled so the
-//! environment can be booted, ticked, and rendered end-to-end.
+//! The CPU core is a slot: `machine::Cpu` is the trait, and
+//! the core shipped in the slot is our own clean-room NMOS
+//! 6502 (`cpu6502`, MIT) — silicon-shaped, fully deterministic,
+//! proven against the public acceptance suites.
 
-pub mod beebjit_cpu;
 pub mod clock;
+pub mod cpu6502;
 pub mod crt;
 pub mod frame_selector;
 pub mod machine;
@@ -30,8 +30,10 @@ use mux::Multiplexer;
 pub const MACHINES: usize = 4;
 /// RAM per machine: 64 KB. Four machines = the spec's 256 KB.
 pub const RAM_PER_MACHINE: usize = 64 * 1024;
-/// CPU clock per machine, Hz.
-pub const CPU_HZ: u64 = 250_000;
+/// CPU clock per machine, Hz: 256 KHz = 2^18 — the founding
+/// box is powers of two throughout (2^20 cycles/sec aggregate
+/// across the quad).
+pub const CPU_HZ: u64 = 262_144;
 
 /// The box: four machines, one scheduler, one multiplexer,
 /// one CRT, one frame selector.
