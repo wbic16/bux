@@ -1,0 +1,91 @@
+//! Bux v0.1 — the basic 4x machine.
+//!
+//! Four Apple II-class machines slapped into one box with low-tech
+//! interconnects: quad 6502-class CPUs at 250 KHz on cascading
+//! clocks (all slightly out of phase), four 280x192 screens
+//! multiplexed into one 560x384 phosphor CRT, one keyboard with
+//! automatic KVM switching, four joysticks, one 1.2 MB floppy
+//! drive per CPU, multiplexed audio, and a universal frame
+//! selector backed by libphext on the simulator side.
+//!
+//! The CPU core is a slot: `machine::Cpu` is the trait Will's
+//! exocortical 6502 emulator implements when it moves in. The
+//! placeholder core shipped here executes a NOP sled so the
+//! environment can be booted, ticked, and rendered end-to-end.
+
+pub mod clock;
+pub mod crt;
+pub mod frame_selector;
+pub mod machine;
+pub mod mux;
+
+use clock::Scheduler;
+use crt::{Crt, SCREEN_H, SCREEN_W};
+use frame_selector::FrameSelector;
+use machine::Machine;
+use mux::Multiplexer;
+
+/// Machines per box. The quad in quad-core.
+pub const MACHINES: usize = 4;
+/// RAM per machine: 64 KB. Four machines = the spec's 256 KB.
+pub const RAM_PER_MACHINE: usize = 64 * 1024;
+/// CPU clock per machine, Hz.
+pub const CPU_HZ: u64 = 250_000;
+
+/// The box: four machines, one scheduler, one multiplexer,
+/// one CRT, one frame selector.
+pub struct Bux {
+    pub machines: Vec<Machine>,
+    pub scheduler: Scheduler,
+    pub mux: Multiplexer,
+    pub crt: Crt,
+    pub frames: FrameSelector,
+}
+
+impl Bux {
+    /// Boot the box: four machines, four OS slots, multiplexer up.
+    pub fn boot() -> Self {
+        let machines = (0..MACHINES).map(Machine::new).collect();
+        Bux {
+            machines,
+            scheduler: Scheduler::new(),
+            mux: Multiplexer::new(),
+            crt: Crt::new(),
+            frames: FrameSelector::new(),
+        }
+    }
+
+    /// Run the whole box for `seconds` of machine time. The
+    /// cascading scheduler interleaves the four out-of-phase
+    /// clocks deterministically.
+    pub fn run(&mut self, seconds: f64) {
+        let events = self.scheduler.due_events(&self.machines, seconds);
+        for (machine_idx, cycles) in events {
+            self.machines[machine_idx].run_cycles(cycles);
+        }
+    }
+
+    /// Compose the four screens and present one CRT frame
+    /// (phosphor excitation + decay applied).
+    pub fn present(&mut self) -> &[u8] {
+        let screens: Vec<&[u8]> = self.machines.iter().map(|m| m.screen()).collect();
+        let composite = self.mux.compose(&screens);
+        self.crt.present(&composite)
+    }
+
+    /// Route a key to the machine the KVM currently focuses.
+    pub fn key(&mut self, byte: u8) {
+        let focus = self.mux.focus();
+        self.machines[focus].key_input(byte);
+    }
+
+    /// Total cycles executed across all four machines.
+    pub fn total_cycles(&self) -> u64 {
+        self.machines.iter().map(|m| m.cycles()).sum()
+    }
+
+    /// Composite geometry: 560x384, four 280x192 screens in a 2x2 grid.
+    pub fn composite_size(&self) -> (usize, usize) {
+        (SCREEN_W, SCREEN_H)
+    }
+}
