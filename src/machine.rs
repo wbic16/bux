@@ -112,6 +112,21 @@ impl Machine {
         self.cpu = cpu;
     }
 
+    /// Load bytes into RAM at `addr`. Load program + reset
+    /// vector before installing a real core: the vector at
+    /// $FFFC/$FFFD is read when the core resets at install.
+    pub fn load(&mut self, addr: u16, bytes: &[u8]) {
+        let start = addr as usize;
+        self.ram[start..start + bytes.len()].copy_from_slice(bytes);
+    }
+
+    /// Install the real 6502: beebjit's interpreter core,
+    /// executing directly against this machine's RAM.
+    pub fn install_beebjit(&mut self) {
+        let ptr = self.ram.as_mut_ptr();
+        self.cpu = Box::new(crate::beebjit_cpu::BeebjitCpu::new(ptr));
+    }
+
     pub fn cpu_name(&self) -> &'static str {
         self.cpu.name()
     }

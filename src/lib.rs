@@ -13,6 +13,7 @@
 //! placeholder core shipped here executes a NOP sled so the
 //! environment can be booted, ticked, and rendered end-to-end.
 
+pub mod beebjit_cpu;
 pub mod clock;
 pub mod crt;
 pub mod frame_selector;
