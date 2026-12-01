@@ -1,0 +1,72 @@
+//! The Phext, Inc. ROM — our clean-room monitor, the shipped
+//! firmware every Bux machine boots by default.
+//!
+//! Written from scratch for Bux (6502 assembly in
+//! `monitor/monitor.asm`, assembled by `tools/build_monitor.py`;
+//! the assembled image is committed at `assets/monitor.bin` and
+//! embedded here). It draws its own text into the machine's
+//! framebuffer with its own font, reads the keyboard register,
+//! and offers examine / deposit / run / help / cls.
+//!
+//! Memory map and command summary: see `monitor/monitor.asm`
+//! and the project README. No borrowed firmware: every byte of
+//! this ROM is ours.
+//!
+//! Copyright (c) 2026 Phext, Inc.
+
+/// Address the ROM image is loaded at. The image spans
+/// $E000-$FFFF and carries the reset vector at its top.
+pub const MONITOR_LOAD_ADDR: u16 = 0xE000;
+
+/// The assembled Phext, Inc. ROM (8 KB).
+pub const MONITOR_IMAGE: &[u8] = include_bytes!("../assets/monitor.bin");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machine::Machine;
+
+    #[test]
+    fn rom_image_is_8k_with_reset_vector_home() {
+        assert_eq!(MONITOR_IMAGE.len(), 8192);
+        // Vectors live at $FFFA-$FFFF = the last 6 image bytes:
+        // NMI, RESET, IRQ. RESET must point at $E000 (image base).
+        let n = MONITOR_IMAGE.len();
+        let reset = MONITOR_IMAGE[n - 4] as u16 | (MONITOR_IMAGE[n - 3] as u16) << 8;
+        assert_eq!(reset, MONITOR_LOAD_ADDR);
+    }
+
+    #[test]
+    fn phext_rom_boots_and_draws_its_banner() {
+        let mut m = Machine::new(0);
+        m.load(MONITOR_LOAD_ADDR, MONITOR_IMAGE);
+        m.install_cpu6502();
+        // Boot cost is dominated by the framebuffer clear
+        // (~600K cycles); three machine-seconds is comfortable.
+        m.run_cycles(3 * crate::CPU_HZ);
+        let fb = m.screen();
+        let lit = fb.iter().filter(|&&p| p > 0).count();
+        assert!(
+            lit > 400,
+            "banner should light hundreds of pixels, got {lit}"
+        );
+        // The text shadow's first row holds the banner's first line.
+        let shadow = &m.ram()[0xD400..0xD400 + 40];
+        assert_eq!(&shadow[..15], b"PHEXT, INC. ROM");
+    }
+
+    #[test]
+    fn phext_rom_echoes_typed_keys() {
+        let mut m = Machine::new(0);
+        m.load(MONITOR_LOAD_ADDR, MONITOR_IMAGE);
+        m.install_cpu6502();
+        m.run_cycles(3 * crate::CPU_HZ);
+        m.key_input(b'A');
+        m.run_cycles(crate::CPU_HZ / 10);
+        let shadow = &m.ram()[0xD400..0xD400 + 24 * 40];
+        assert!(
+            shadow.iter().any(|&b| b == b'A'),
+            "typed A should be echoed into the text shadow"
+        );
+    }
+}

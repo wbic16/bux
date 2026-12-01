@@ -18,7 +18,10 @@ pub mod cpu6502;
 pub mod crt;
 pub mod frame_selector;
 pub mod machine;
+pub mod monitor;
 pub mod mux;
+#[cfg(target_arch = "wasm32")]
+pub mod wasm;
 
 use clock::Scheduler;
 use crt::{Crt, SCREEN_H, SCREEN_W};
@@ -56,6 +59,20 @@ impl Bux {
             crt: Crt::new(),
             frames: FrameSelector::new(),
         }
+    }
+
+    /// Boot the box with the Phext, Inc. ROM — our clean-room
+    /// monitor, the shipped firmware — installed in every
+    /// machine: the image loaded at $E000, the clean-room
+    /// 6502 reset against its vector. This is the default
+    /// boot for the Ultima workstation.
+    pub fn boot_monitor() -> Self {
+        let mut bux = Bux::boot();
+        for m in &mut bux.machines {
+            m.load(monitor::MONITOR_LOAD_ADDR, monitor::MONITOR_IMAGE);
+            m.install_cpu6502();
+        }
+        bux
     }
 
     /// Run the whole box for `seconds` of machine time. The

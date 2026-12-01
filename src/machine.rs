@@ -13,6 +13,20 @@ pub const SCREEN_H: usize = 192;
 /// 80 cylinders x 2 heads x 15 sectors x 512 bytes.
 pub const FLOPPY_BYTES: usize = 80 * 2 * 15 * 512;
 
+/// Framebuffer base address in RAM: 280x192, one byte per
+/// pixel (0 = dark, 255 = lit), row-major — the Apple II
+/// arrangement, where the display is a region of the
+/// machine's own memory that its software draws into.
+/// Occupies $0200-$D3FF.
+pub const FB_ADDR: usize = 0x0200;
+
+/// Keyboard register in RAM, $DFF0: the host side of the
+/// machine (see `run_cycles`) deposits a key byte here with
+/// bit 7 set when the host latch holds a key and the
+/// register is clear; machine software reads the byte and
+/// stores 0 to clear the strobe. Apple II-style, our map.
+pub const KBD_ADDR: usize = 0xDFF0;
+
 /// The CPU slot. Will's exocortical 6502 emulator implements
 /// this trait when it moves into bux; everything else in the
 /// environment is built against the slot, not the core.
@@ -71,7 +85,6 @@ pub struct Machine {
     pub id: usize,
     ram: Vec<u8>,
     cpu: Box<dyn Cpu>,
-    screen: Vec<u8>,
     pub drive: Drive,
     cycles: u64,
     key_latch: Option<u8>,
@@ -85,19 +98,20 @@ pub struct Machine {
 impl Machine {
     pub fn new(id: usize) -> Self {
         let mut ram = vec![0xEA; RAM_PER_MACHINE]; // NOP sled
-        // A lit pixel in each corner of the boot screen, so a
-        // fresh box renders a visible, checkable frame.
-        let mut screen = vec![0u8; SCREEN_W * SCREEN_H];
-        screen[0] = 255;
-        screen[SCREEN_W - 1] = 255;
-        screen[SCREEN_W * (SCREEN_H - 1)] = 255;
-        screen[SCREEN_W * SCREEN_H - 1] = 255;
-        let _ = &mut ram;
+        // The framebuffer lives in RAM (see FB_ADDR): start it
+        // dark, with a lit pixel in each corner, so a fresh box
+        // renders a visible, checkable frame.
+        for px in &mut ram[FB_ADDR..FB_ADDR + SCREEN_W * SCREEN_H] {
+            *px = 0;
+        }
+        ram[FB_ADDR] = 255;
+        ram[FB_ADDR + SCREEN_W - 1] = 255;
+        ram[FB_ADDR + SCREEN_W * (SCREEN_H - 1)] = 255;
+        ram[FB_ADDR + SCREEN_W * SCREEN_H - 1] = 255;
         Machine {
             id,
             ram,
             cpu: Box::new(NopCpu { pc: 0 }),
-            screen,
             drive: Drive::blank(&format!("BUX{}", id)),
             cycles: 0,
             key_latch: None,
@@ -128,11 +142,37 @@ impl Machine {
         self.cpu = Box::new(cpu);
     }
 
+    /// Cold-reboot with a boot image: fresh NOP-sled RAM with
+    /// a dark framebuffer, the image loaded at `load_addr`,
+    /// the clean-room 6502 installed and reset against it
+    /// (its reset vector comes from the image's top). This is
+    /// how the Phext, Inc. ROM boots, and how a user-imported
+    /// ROM replaces it.
+    pub fn reboot_with(&mut self, image: &[u8], load_addr: u16) {
+        self.ram = vec![0xEA; RAM_PER_MACHINE];
+        for px in &mut self.ram[FB_ADDR..FB_ADDR + SCREEN_W * SCREEN_H] {
+            *px = 0;
+        }
+        self.load(load_addr, image);
+        self.install_cpu6502();
+        self.cycles = 0;
+        self.key_latch = None;
+    }
+
     pub fn cpu_name(&self) -> &'static str {
         self.cpu.name()
     }
 
     pub fn run_cycles(&mut self, cycles: u64) {
+        // Keyboard register sync: if the host latch holds a
+        // key and the register's strobe is clear, deposit the
+        // key (bit 7 set) where the machine's software polls.
+        if self.ram[KBD_ADDR] & 0x80 == 0 {
+            if let Some(b) = self.key_latch {
+                self.ram[KBD_ADDR] = b | 0x80;
+                self.key_latch = None;
+            }
+        }
         let consumed = self.cpu.run(&mut self.ram, cycles);
         self.cycles += consumed;
     }
@@ -141,12 +181,10 @@ impl Machine {
         self.cycles
     }
 
+    /// The framebuffer: a window into RAM at FB_ADDR. What
+    /// the machine's software draws is what the host blits.
     pub fn screen(&self) -> &[u8] {
-        &self.screen
-    }
-
-    pub fn screen_mut(&mut self) -> &mut [u8] {
-        &mut self.screen
+        &self.ram[FB_ADDR..FB_ADDR + SCREEN_W * SCREEN_H]
     }
 
     pub fn key_input(&mut self, byte: u8) {

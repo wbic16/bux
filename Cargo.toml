@@ -5,5 +5,8 @@ edition = "2021"
 description = "Bux v0.1: four Apple II-class machines in one box, with a universal frame selector. The basic 4x machine."
 license = "MIT"
 
+[lib]
+crate-type = ["rlib", "cdylib"]
+
 [dependencies]
 libphext = "0.6"
