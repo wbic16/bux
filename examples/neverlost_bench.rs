@@ -1,6 +1,6 @@
 //! The state-store benchmark (December Track B #3):
 //! journal cost per cycle, traversal latency, and
-//! storage per machine-hour for the current model year (S1979),
+//! storage per machine-hour for the current model year (S1981),
 //! measured against the MODELS.md per-cycle accounting.
 //!
 //! Run: cargo run --release --example neverlost_bench
@@ -104,7 +104,7 @@ fn print_row(r: &Row) {
 }
 
 fn main() {
-    println!("## neverlost state-store benchmark — current model (S1979)\n");
+    println!("## neverlost state-store benchmark — current model (S1981)\n");
 
     // ---- Workload 1: idle, 10 machine-seconds from cold.
     let (idle, idle_bare_ms) = {
@@ -312,8 +312,8 @@ fn main() {
         inter_journal_hour as usize + inter_cpu_hour as usize + nl2.stored_bytes()
     );
     println!(
-        "\nReference points: a snapshot-per-slice design would store {} bytes for the same hour (65,536 B x slices). The S1979 worst-case journal ceiling is 4 B/cycle (four cores storing every cycle) = {} bytes per machine-hour.",
-        65_536u64 * slices,
+        "\nReference points: a snapshot-per-slice design would store {} bytes for the same hour (131,072 B x slices). The S1981 worst-case journal ceiling is 4 B/cycle (four cores storing every cycle) = {} bytes per machine-hour.",
+        131_072u64 * slices,
         4u64 * HOUR_CYCLES
     );
 }

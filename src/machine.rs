@@ -142,7 +142,12 @@ pub struct Machine {
 
 impl Machine {
     pub fn new(id: usize) -> Self {
-        let mut ram = vec![0xEA; RAM_PER_MACHINE]; // NOP sled
+        // Addressable RAM is a NOP sled; the aux store
+        // above it starts blank. The core's u16 addresses
+        // can only ever reach the first 64 KB — the aux
+        // half is the copier's, by construction.
+        let mut ram = vec![0xEA; RAM_PER_MACHINE + crate::aux::AUX_BYTES];
+        ram[RAM_PER_MACHINE..].fill(0);
         // The framebuffer lives in RAM (see FB_ADDR): start it
         // dark, with a lit pixel in each corner, so a fresh box
         // renders a visible, checkable frame.
@@ -209,7 +214,11 @@ impl Machine {
     /// how the Phext, Inc. ROM boots, and how a user-imported
     /// ROM replaces it.
     pub fn reboot_with(&mut self, image: &[u8], load_addr: u16) {
-        self.ram = vec![0xEA; RAM_PER_MACHINE];
+        // The aux store persists across reboot, like the
+        // SSD image; only the addressable half resets.
+        let aux = self.ram[RAM_PER_MACHINE..].to_vec();
+        self.ram = vec![0xEA; RAM_PER_MACHINE + crate::aux::AUX_BYTES];
+        self.ram[RAM_PER_MACHINE..].copy_from_slice(&aux);
         for px in &mut self.ram[FB_ADDR..FB_ADDR + SCREEN_W * SCREEN_H] {
             *px = 0;
         }
@@ -251,6 +260,7 @@ impl Machine {
             let slice = remaining.min(256);
             self.ssd_sync(slice);
             self.net_sync();
+            self.aux_sync();
             if self.ram[KBD_ADDR] & 0x80 == 0 {
                 if let Some(b) = self.key_queue.pop_front() {
                     self.ram[KBD_ADDR] = b | 0x80;
@@ -327,6 +337,38 @@ impl Machine {
     /// at the founding clock). Starts a transfer when the
     /// command register holds READ/WRITE and none is in
     /// flight; clears the register when the sector lands.
+    /// Auxiliary memory copier sync (S1981): a command
+    /// byte at AUX_CMD_ADDR moves a block between main
+    /// RAM and the aux store at host speed. Any command
+    /// byte is consumed; 1 and 2 act, others are no-ops.
+    /// Lengths clamp at the edges of the two spaces.
+    fn aux_sync(&mut self) {
+        use crate::aux::*;
+        let cmd = self.ram[AUX_CMD_ADDR];
+        if cmd == 0 {
+            return;
+        }
+        self.ram[AUX_CMD_ADDR] = 0;
+        if cmd != AUX_CMD_TO_AUX && cmd != AUX_CMD_TO_MAIN {
+            return;
+        }
+        let src = (self.ram[AUX_SRC_LO] as usize) | (self.ram[AUX_SRC_HI] as usize) << 8;
+        let dst = (self.ram[AUX_DST_LO] as usize) | (self.ram[AUX_DST_HI] as usize) << 8;
+        let len = (self.ram[AUX_LEN_LO] as usize) | (self.ram[AUX_LEN_HI] as usize) << 8;
+        let n = len
+            .min(RAM_PER_MACHINE - src.min(RAM_PER_MACHINE))
+            .min(RAM_PER_MACHINE - dst.min(RAM_PER_MACHINE));
+        if n == 0 {
+            return;
+        }
+        let (main, aux) = self.ram.split_at_mut(RAM_PER_MACHINE);
+        if cmd == AUX_CMD_TO_AUX {
+            aux[dst..dst + n].copy_from_slice(&main[src..src + n]);
+        } else {
+            main[dst..dst + n].copy_from_slice(&aux[src..src + n]);
+        }
+    }
+
     fn ssd_sync(&mut self, cycle_budget: u64) {
         use crate::ssd::*;
         if self.ssd_xfer.is_none() {
@@ -489,6 +531,6 @@ mod tests {
 
     #[test]
     fn ram_is_64k() {
-        assert_eq!(Machine::new(1).ram().len(), 64 * 1024);
+        assert_eq!(Machine::new(1).ram().len(), 128 * 1024);
     }
 }

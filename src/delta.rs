@@ -4,16 +4,19 @@
 //!
 //! Two encodings live here:
 //!
-//! 1. The journal codec. A journal event is 20 bytes in
-//!    its plain wire form (index, cycle, addr, old, new).
+//! 1. The journal codec. A journal event is 22 bytes in
+//!    its plain wire form (index, cycle, addr, old, new —
+//!    the address widened to u32 in S1981, when a
+//!    machine's recorded state grew past 64 KB).
 //!    Encoded, the index and cycle travel as varint
 //!    deltas from the previous event (both are monotonic;
 //!    a slice's events share one stamp, so the deltas are
-//!    usually 0 or 1), followed by the address and the
-//!    old/new pair verbatim — the self-verifying `old`
-//!    is kept; the saving comes from the stamps, not
-//!    from dropping the cross-check. Typical: ~7 bytes
-//!    per event, a ~3x reduction, lossless.
+//!    usually 0 or 1), followed by the address as a
+//!    varint and the old/new pair verbatim — the
+//!    self-verifying `old` is kept; the saving comes
+//!    from the stamps, not from dropping the
+//!    cross-check. Typical: ~8 bytes per event against
+//!    the 22-byte plain form, lossless.
 //!
 //! 2. The snapshot log. The benchmark found CPU
 //!    snapshots are the storage whale (20 B/slice =
@@ -74,7 +77,7 @@ pub fn encode_journal(events: &[Event]) -> Vec<u8> {
     for e in events {
         put_varint(&mut out, e.index - pi);
         put_varint(&mut out, e.cycle - pc);
-        out.extend_from_slice(&e.addr.to_le_bytes());
+        put_varint(&mut out, e.addr as u64);
         out.push(e.old);
         out.push(e.new);
         pi = e.index;
@@ -91,8 +94,7 @@ pub fn decode_journal(bytes: &[u8]) -> Vec<Event> {
     while cur < bytes.len() {
         pi += get_varint(bytes, &mut cur);
         pc += get_varint(bytes, &mut cur);
-        let addr = u16::from_le_bytes([bytes[cur], bytes[cur + 1]]);
-        cur += 2;
+        let addr = get_varint(bytes, &mut cur) as u32;
         let old = bytes[cur];
         let new = bytes[cur + 1];
         cur += 2;
@@ -217,7 +219,7 @@ impl SnapshotLog {
 mod tests {
     use super::*;
 
-    fn ev(index: u64, cycle: u64, addr: u16, old: u8, new: u8) -> Event {
+    fn ev(index: u64, cycle: u64, addr: u32, old: u8, new: u8) -> Event {
         Event {
             index,
             cycle,
@@ -239,10 +241,10 @@ mod tests {
         let enc = encode_journal(&events);
         assert_eq!(decode_journal(&enc), events);
         assert!(
-            enc.len() < events.len() * 20,
+            enc.len() < events.len() * 22,
             "encoded {} vs plain {}",
             enc.len(),
-            events.len() * 20
+            events.len() * 22
         );
     }
 

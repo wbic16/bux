@@ -1,7 +1,7 @@
 ; ---------------------------------------------------------------------
 ; The Phext, Inc. ROM -- Ultima Bux Monitor, built from scratch.
 ;
-; A minimal clean-room monitor for one Bux machine (6502, 64K RAM).
+; A minimal clean-room monitor for one Bux machine (6502, 128K RAM).
 ; It draws its own text into the machine's 280x192 framebuffer with
 ; its own 6x7 font (40x24 cells), reads the keyboard latch, and
 ; offers examine / deposit / run / help / cls. No borrowed firmware:
@@ -674,7 +674,7 @@ DP_D:   RTS
 BANNER: .text "PHEXT, INC. ROM\r"
         .text "ULTIMA BUX MONITOR V0.1\r"
         .text "(C) 2026 PHEXT, INC.\r"
-        .text "64K RAM - 500000 HZ\r"
+        .text "128K RAM - 500000 HZ\r"
         .text "\r"
         .text "READY.\r"
         .byte 0

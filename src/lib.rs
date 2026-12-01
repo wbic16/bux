@@ -21,6 +21,7 @@ pub mod machine;
 pub mod monitor;
 pub mod mux;
 pub mod net;
+pub mod aux;
 pub mod delta;
 pub mod neverlost;
 pub mod ssd;
@@ -35,7 +36,10 @@ use mux::Multiplexer;
 
 /// Machines per box. The quad in quad-core.
 pub const MACHINES: usize = 4;
-/// RAM per machine: 64 KB. Four machines = the spec's 256 KB.
+/// Addressable RAM per machine: 64 KB (the 6502's whole
+/// world). The S1981 memory product adds an equal aux
+/// store per machine (crate::aux), reached through the
+/// block copier: 128 KB per machine, 512 KB per box.
 pub const RAM_PER_MACHINE: usize = 64 * 1024;
 /// CPU clock per machine, Hz. The current model year
 /// (S1979, the clock product) runs 500 KHz. The founding

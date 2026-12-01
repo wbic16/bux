@@ -56,8 +56,10 @@ pub const SLICE_CYCLES: u64 = 1_024;
 pub const CHECKPOINT_EVERY: u64 = 64;
 
 /// Wire size of one journal event (index, cycle, addr,
-/// old, new) in the stream accounting.
-pub const EVENT_WIRE_BYTES: usize = 20;
+/// old, new) in the stream accounting. The address is
+/// u32 since S1981 widened a machine's state past
+/// 64 KB (main + aux), so the plain form is 22 bytes.
+pub const EVENT_WIRE_BYTES: usize = 22;
 
 /// One recorded byte change: the net effect of one slice
 /// on one address, stamped with the slice index and the
@@ -66,7 +68,7 @@ pub const EVENT_WIRE_BYTES: usize = 20;
 pub struct Event {
     pub index: u64,
     pub cycle: u64,
-    pub addr: u16,
+    pub addr: u32,
     pub old: u8,
     pub new: u8,
 }
@@ -105,6 +107,14 @@ impl StateStore {
 
     fn distinct(&self) -> usize {
         self.by_hash.values().map(|v| v.len()).sum()
+    }
+
+    fn bytes(&self) -> usize {
+        self.by_hash
+            .values()
+            .flat_map(|v| v.iter())
+            .map(|s| s.len())
+            .sum()
     }
 }
 
@@ -192,7 +202,7 @@ impl Neverlost {
                 let idx = fork.head_index;
                 let cyc = m.cycles();
                 let ram = m.ram();
-                for page in 0..256 {
+                for page in 0..fork.shadow.len() / 256 {
                     let start = page * 256;
                     if fork.shadow[start..start + 256] != ram[start..start + 256] {
                         for i in start..start + 256 {
@@ -200,7 +210,7 @@ impl Neverlost {
                                 fork.journal.push(Event {
                                     index: idx,
                                     cycle: cyc,
-                                    addr: i as u16,
+                                    addr: i as u32,
                                     old: fork.shadow[i],
                                     new: ram[i],
                                 });
@@ -297,9 +307,10 @@ impl Neverlost {
     }
 
     /// Their total size in bytes (each is one machine's
-    /// full 64 KB RAM).
+    /// full recorded state — 128 KB since S1981: main
+    /// RAM plus the aux store).
     pub fn stored_bytes(&self) -> usize {
-        self.store.distinct() * 65_536
+        self.store.bytes()
     }
 
     /// Bytes the fork's CPU snapshots occupy in Delta
@@ -360,11 +371,11 @@ mod tests {
 
         assert_eq!(m2.ram(), bux.machines[0].ram(), "resumed execution matches");
         assert_eq!(m2.cpu_snapshot(), bux.machines[0].cpu_snapshot());
-        let seg: Vec<(u16, u8, u8)> = nl.forks[f].journal[mid_events..]
+        let seg: Vec<(u32, u8, u8)> = nl.forks[f].journal[mid_events..]
             .iter()
             .map(|e| (e.addr, e.old, e.new))
             .collect();
-        let gseg: Vec<(u16, u8, u8)> = nl.forks[g]
+        let gseg: Vec<(u32, u8, u8)> = nl.forks[g]
             .journal
             .iter()
             .map(|e| (e.addr, e.old, e.new))
@@ -405,6 +416,39 @@ mod tests {
             before + 1,
             "and forking it again stores nothing new"
         );
+    }
+
+    // The S1981 aux store is part of the recorded
+    // state: a copier move mid-run journals,
+    // reconstructs, and restores like any other byte.
+    #[test]
+    fn aux_store_is_recorded_state() {
+        use crate::aux::*;
+        let mut bux = Bux::boot_monitor();
+        let mut nl = Neverlost::new();
+        let f = nl.begin(&bux.machines[0]);
+        nl.step(&mut bux.machines[0], f, 50_000);
+        let pattern: Vec<u8> = (0..64).map(|i| (i * 3 % 251) as u8).collect();
+        {
+            let m = &mut bux.machines[0];
+            m.load(0x4000, &pattern);
+            m.load(AUX_SRC_LO as u16, &0x4000u16.to_le_bytes());
+            m.load(AUX_DST_LO as u16, &0x1000u16.to_le_bytes());
+            m.load(AUX_LEN_LO as u16, &64u16.to_le_bytes());
+            m.load(AUX_CMD_ADDR as u16, &[AUX_CMD_TO_AUX]);
+        }
+        nl.step(&mut bux.machines[0], f, 50_000);
+        let head = nl.head_index(f);
+        let (ram, _) = nl.state_at(f, head);
+        assert_eq!(ram, bux.machines[0].ram(), "reconstruction covers aux");
+        assert_eq!(
+            &ram[crate::RAM_PER_MACHINE + 0x1000..crate::RAM_PER_MACHINE + 0x1040],
+            &pattern[..],
+            "the copier's block is in the record"
+        );
+        let mut m2 = Machine::new(9);
+        nl.load_into(&mut m2, f, head);
+        assert_eq!(m2.ram(), bux.machines[0].ram(), "the jump restores aux too");
     }
 
     // One machine-second from cold boot, measured: the
