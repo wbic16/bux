@@ -28,7 +28,7 @@
 //!
 //! The stream this produces is the delta stream of the
 //! MODELS.md accounting: events are 20 bytes on the wire.
-//! Measured on the hub (EE 1874): one machine-second from
+//! Measured on the hub (EE 1874, S1977 clock): one machine-second from
 //! cold boot journals 97 events = 1,940 bytes = 0.01
 //! B/cycle, and recording (execution included) takes
 //! ~0.95 ms of wall per machine-second — the recorder
@@ -418,19 +418,19 @@ mod tests {
         let mut nl = Neverlost::new();
         let f = nl.begin(&bux.machines[0]);
         let t = std::time::Instant::now();
-        nl.step(&mut bux.machines[0], f, 262_144);
+        nl.step(&mut bux.machines[0], f, crate::CPU_HZ);
         let wall = t.elapsed();
         let bytes = nl.journal_bytes(f);
         eprintln!(
-            "neverlost bench: 262144 cycles, {} slices, {} events, {} journal bytes ({:.2} B/cycle), recorded in {:?}",
+            "neverlost bench: one machine-second, {} slices, {} events, {} journal bytes ({:.2} B/cycle), recorded in {:?}",
             nl.head_index(f),
             nl.journal_events(f),
             bytes,
-            bytes as f64 / 262_144.0,
+            bytes as f64 / crate::CPU_HZ as f64,
             wall
         );
         assert!(
-            bytes as f64 / 262_144.0 <= 5.0,
+            bytes as f64 / crate::CPU_HZ as f64 <= 5.0,
             "boot-second stream stays under the founding ceiling"
         );
         assert_eq!(nl.state_at(f, nl.head_index(f)).0, bux.machines[0].ram());

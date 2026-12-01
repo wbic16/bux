@@ -26,6 +26,13 @@
 /// Total capacity: 8 MiB, the founding drive.
 pub const SSD_BYTES: usize = 8_388_608;
 
+/// The drive's transfer rate, bytes per second:
+/// 256 KiB/s from the founding breakthrough, held
+/// across the S1979 clock product — the faster
+/// clock spends more cycles per byte, it does
+/// not make the drive faster.
+pub const SSD_BYTES_PER_SEC: u64 = 262_144;
+
 /// One sector, the transfer unit.
 pub const SECTOR: usize = 512;
 
@@ -65,4 +72,9 @@ pub struct Xfer {
     pub write: bool,
     /// Bytes moved so far.
     pub moved: usize,
+    /// Fractional byte credit: progress accrues at
+    /// SSD_BYTES_PER_SEC against the machine clock and
+    /// is spent one byte at a time, so the rate is
+    /// exact at any clock.
+    pub frac: u64,
 }

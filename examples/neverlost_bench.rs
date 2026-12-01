@@ -1,6 +1,6 @@
 //! The state-store benchmark (December Track B #3):
 //! journal cost per cycle, traversal latency, and
-//! storage per machine-hour for the founding machine,
+//! storage per machine-hour for the current model year (S1979),
 //! measured against the MODELS.md per-cycle accounting.
 //!
 //! Run: cargo run --release --example neverlost_bench
@@ -22,7 +22,7 @@ use bux::neverlost::{ForkId, Neverlost, EVENT_WIRE_BYTES};
 use bux::Bux;
 use std::time::Instant;
 
-const HOUR_CYCLES: u64 = 943_718_400; // 3,600 s at 262,144 Hz
+const HOUR_CYCLES: u64 = 1_800_000_000; // 3,600 s at 500,000 Hz (S1979)
 
 fn type_str(m: &mut Machine, s: &str) {
     for b in s.bytes() {
@@ -104,7 +104,7 @@ fn print_row(r: &Row) {
 }
 
 fn main() {
-    println!("## neverlost state-store benchmark — founding machine (S1977)\n");
+    println!("## neverlost state-store benchmark — current model (S1979)\n");
 
     // ---- Workload 1: idle, 10 machine-seconds from cold.
     let (idle, idle_bare_ms) = {
@@ -113,15 +113,15 @@ fn main() {
         let f = nl.begin(&bux.machines[0]);
         let m = &mut bux.machines[0];
         let t = Instant::now();
-        nl.step(m, f, 2_621_440);
+        nl.step(m, f, 5_000_000);
         let wall = t.elapsed().as_secs_f64() * 1e3;
         let mut bux2 = Bux::boot_monitor();
         let t = Instant::now();
-        run_bare(2_621_440, &mut bux2.machines[0]);
+        run_bare(5_000_000, &mut bux2.machines[0]);
         (
             Row {
                 name: "idle (boot + prompt, 10 s from cold)",
-                cycles: 2_621_440,
+                cycles: 5_000_000,
                 events: nl.journal_events(f),
                 wall_ms: wall,
                 bare_ms: t.elapsed().as_secs_f64() * 1e3,
@@ -312,8 +312,8 @@ fn main() {
         inter_journal_hour as usize + inter_cpu_hour as usize + nl2.stored_bytes()
     );
     println!(
-        "\nReference points: a snapshot-per-slice design would store {} bytes for the same hour (65,536 B x slices). The founding worst-case ceiling from MODELS.md is 5 B/cycle = {} bytes of journal per machine-hour.",
+        "\nReference points: a snapshot-per-slice design would store {} bytes for the same hour (65,536 B x slices). The S1979 worst-case journal ceiling is 4 B/cycle (four cores storing every cycle) = {} bytes per machine-hour.",
         65_536u64 * slices,
-        5u64 * HOUR_CYCLES
+        4u64 * HOUR_CYCLES
     );
 }

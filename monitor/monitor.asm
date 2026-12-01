@@ -674,7 +674,7 @@ DP_D:   RTS
 BANNER: .text "PHEXT, INC. ROM\r"
         .text "ULTIMA BUX MONITOR V0.1\r"
         .text "(C) 2026 PHEXT, INC.\r"
-        .text "64K RAM - 262144 HZ\r"
+        .text "64K RAM - 500000 HZ\r"
         .text "\r"
         .text "READY.\r"
         .byte 0

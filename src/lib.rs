@@ -37,10 +37,11 @@ use mux::Multiplexer;
 pub const MACHINES: usize = 4;
 /// RAM per machine: 64 KB. Four machines = the spec's 256 KB.
 pub const RAM_PER_MACHINE: usize = 64 * 1024;
-/// CPU clock per machine, Hz: 256 KHz = 2^18 — the founding
-/// box is powers of two throughout (2^20 cycles/sec aggregate
-/// across the quad).
-pub const CPU_HZ: u64 = 262_144;
+/// CPU clock per machine, Hz. The current model year
+/// (S1979, the clock product) runs 500 KHz. The founding
+/// S1977 ran 262,144 Hz (2^18, powers of two throughout)
+/// and remains at tag s1977-1.0.
+pub const CPU_HZ: u64 = 500_000;
 
 /// The box: four machines, one scheduler, one multiplexer,
 /// one CRT, one frame selector.

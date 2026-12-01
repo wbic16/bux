@@ -129,6 +129,8 @@ pub struct Machine {
     net_outbox: std::collections::VecDeque<u8>,
     net_next_rx: u64,
     net_next_tx: u64,
+    net_rx_rem: u64,
+    net_tx_rem: u64,
     cycles: u64,
     key_queue: std::collections::VecDeque<u8>,
     /// Joystick axes for this machine's player, -1.0..=1.0.
@@ -169,6 +171,8 @@ impl Machine {
             net_outbox: std::collections::VecDeque::new(),
             net_next_rx: 0,
             net_next_tx: 0,
+            net_rx_rem: 0,
+            net_tx_rem: 0,
             cycles: 0,
             key_queue: std::collections::VecDeque::new(),
             joystick: (0.0, 0.0),
@@ -225,6 +229,8 @@ impl Machine {
         self.net_outbox.clear();
         self.net_next_rx = 0;
         self.net_next_tx = 0;
+        self.net_rx_rem = 0;
+        self.net_tx_rem = 0;
     }
 
     pub fn cpu_name(&self) -> &'static str {
@@ -305,13 +311,13 @@ impl Machine {
         if self.cycles >= self.net_next_tx {
             if let Some(b) = self.net_txq.pop_front() {
                 self.net_outbox.push_back(b);
-                self.net_next_tx = self.cycles + NET_CYCLES_PER_BYTE;
+                self.net_next_tx = self.cycles + net_spacing(&mut self.net_tx_rem);
             }
         }
         if self.ram[NET_RX_ADDR] & 0x80 == 0 && self.cycles >= self.net_next_rx {
             if let Some(b) = self.net_inbox.pop_front() {
                 self.ram[NET_RX_ADDR] = b | 0x80;
-                self.net_next_rx = self.cycles + NET_CYCLES_PER_BYTE;
+                self.net_next_rx = self.cycles + net_spacing(&mut self.net_rx_rem);
             }
         }
     }
@@ -333,12 +339,16 @@ impl Machine {
                     addr: addr & !(SECTOR - 1),
                     write: cmd == SSD_CMD_WRITE,
                     moved: 0,
+                    frac: 0,
                 });
             }
         }
         if let Some(mut x) = self.ssd_xfer.take() {
             let room = SSD_BYTES.saturating_sub(x.addr + x.moved);
-            let n = (cycle_budget as usize).min(SECTOR - x.moved).min(room);
+            let credit = cycle_budget * SSD_BYTES_PER_SEC + x.frac;
+            let adv = credit / crate::CPU_HZ;
+            x.frac = credit % crate::CPU_HZ;
+            let n = (adv as usize).min(SECTOR - x.moved).min(room);
             if n > 0 {
                 if x.write {
                     self.ssd.image[x.addr + x.moved..x.addr + x.moved + n]
@@ -396,16 +406,17 @@ mod tests {
         }
         assert_eq!(m.take_output(), Some(b'A'), "first byte crosses at once");
         assert_eq!(m.take_output(), None, "second byte still on the wire");
-        m.run_cycles(2048);
+        m.run_cycles(3906);
         assert_eq!(m.take_output(), Some(b'B'));
         assert_eq!(m.take_output(), None);
-        m.run_cycles(2048);
+        m.run_cycles(3906);
         assert_eq!(m.take_output(), Some(b'C'));
         assert_eq!(m.take_output(), None);
     }
 
     // Receive side: arrived bytes surface in NET_RX one
-    // per 2,048 cycles, strobe set, in order.
+    // per ~3,906 cycles (128 B/s at the S1979 clock),
+    // strobe set, in order.
     #[test]
     fn net_rx_arrives_at_link_rate() {
         use crate::net::*;
@@ -415,9 +426,9 @@ mod tests {
         m.run_cycles(256);
         assert_eq!(m.ram[NET_RX_ADDR], b'x' | 0x80, "first byte deposited");
         m.ram[NET_RX_ADDR] = 0; // software clears the strobe
-        m.run_cycles(1024);
+        m.run_cycles(2048);
         assert_eq!(m.ram[NET_RX_ADDR], 0, "second byte cannot arrive early");
-        m.run_cycles(1024);
+        m.run_cycles(2048);
         assert_eq!(m.ram[NET_RX_ADDR], b'y' | 0x80, "second byte at rate");
     }
 
@@ -442,13 +453,13 @@ mod tests {
         m.ram[SSD_ADDR_MID] = 0;
         m.ram[SSD_ADDR_HI] = 0;
         m.ram[SSD_CMD_ADDR] = SSD_CMD_WRITE;
-        m.run_cycles(256);
+        m.run_cycles(512);
         assert_ne!(
             m.ram[SSD_CMD_ADDR], 0,
-            "a sector cannot land in 256 cycles at 1 B/cycle"
+            "a sector cannot land in 512 cycles at 262,144 B/s on a 500 KHz clock"
         );
-        m.run_cycles(256);
-        assert_eq!(m.ram[SSD_CMD_ADDR], 0, "write completes at 512 cycles");
+        m.run_cycles(512);
+        assert_eq!(m.ram[SSD_CMD_ADDR], 0, "write completes by 1,024 cycles (977 exact)");
         assert_eq!(m.ssd.image[0], 0);
         assert_eq!(m.ssd.image[250], 250);
         assert_eq!(m.ssd.image[251], 0);
@@ -456,8 +467,8 @@ mod tests {
             m.ram[SSD_BUF + i] = 0;
         }
         m.ram[SSD_CMD_ADDR] = SSD_CMD_READ;
-        m.run_cycles(512);
-        assert_eq!(m.ram[SSD_CMD_ADDR], 0, "read completes at 512 cycles");
+        m.run_cycles(1024);
+        assert_eq!(m.ram[SSD_CMD_ADDR], 0, "read completes by 1,024 cycles (977 exact)");
         for i in 0..SECTOR {
             assert_eq!(m.ram[SSD_BUF + i], (i % 251) as u8, "byte {i}");
         }
