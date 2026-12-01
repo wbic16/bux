@@ -276,6 +276,12 @@ impl Neverlost {
     pub fn distinct_states(&self) -> usize {
         self.store.distinct()
     }
+
+    /// Their total size in bytes (each is one machine's
+    /// full 64 KB RAM).
+    pub fn stored_bytes(&self) -> usize {
+        self.store.distinct() * 65_536
+    }
 }
 
 #[cfg(test)]
