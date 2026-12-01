@@ -49,6 +49,9 @@ pub struct Cpu6502 {
     pub pc: u16,
     /// Total cycles executed since creation (monotonic).
     pub cycles: u64,
+    /// Pages written since the last take_dirty_pages
+    /// (recorder plumbing; not part of the snapshot).
+    dirty: [u64; 8],
     /// Level-sensitive IRQ input: true = asserted (line low).
     pub irq_line: bool,
     /// NMI input level: true = asserted. NMI is edge-triggered;
@@ -78,6 +81,7 @@ impl Cpu6502 {
             p: FLAG_U | FLAG_I,
             pc: 0,
             cycles: 0,
+            dirty: [0; 8],
             irq_line: false,
             nmi_line: false,
             nmi_prev: false,
@@ -168,6 +172,7 @@ impl Cpu6502 {
     }
 
     fn push(&mut self, ram: &mut [u8], v: u8) {
+        self.mark(0x0100 + self.s as u16);
         ram[0x0100 + self.s as usize] = v;
         self.s = self.s.wrapping_sub(1);
     }
@@ -964,6 +969,7 @@ impl Cpu6502 {
                     Sty => self.y,
                     _ => self.a & self.x, // Sax
                 };
+                self.mark(addr);
                 ram[addr as usize] = v;
             }
             // -- the unstable stores (AHX/SHX/SHY/TAS) -------
@@ -999,6 +1005,7 @@ impl Cpu6502 {
                 } else {
                     base.wrapping_add(idx as u16)
                 };
+                self.mark(addr);
                 ram[addr as usize] = val;
             }
             // -- read-modify-write ---------------------------
@@ -1031,6 +1038,7 @@ impl Cpu6502 {
                             r
                         }
                     };
+                    self.mark(addr);
                     ram[addr as usize] = r;
                     match instr {
                         Slo => {
@@ -1119,6 +1127,14 @@ impl Cpu6502 {
     }
 }
 
+impl Cpu6502 {
+    /// Note a write for the recorder's dirty-page map.
+    fn mark(&mut self, addr: u16) {
+        let page = (addr >> 8) as usize;
+        self.dirty[page / 64] |= 1u64 << (page % 64);
+    }
+}
+
 impl Cpu for Cpu6502 {
     /// Execute whole instructions until the cycle budget is
     /// consumed; returns the cycles actually executed (whole
@@ -1129,6 +1145,12 @@ impl Cpu for Cpu6502 {
             spent += self.step(ram) as u64;
         }
         spent
+    }
+
+    fn take_dirty_pages(&mut self) -> [u64; 8] {
+        let d = self.dirty;
+        self.dirty = [0; 8];
+        d
     }
 
     fn snapshot_state(&self) -> Vec<u8> {

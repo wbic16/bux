@@ -11,7 +11,7 @@ fn main() {
     let mut bux = Bux::boot();
     println!("Bux v0.1 — the basic 4x machine");
     println!(
-        "boot: {} machines, {} Hz each, cascading clocks (phase 0, 1/4, 1/2, 3/4)",
+        "boot: {} machines, {} Hz each, cascading clocks (eighth-period phases)",
         MACHINES, CPU_HZ
     );
 

@@ -64,7 +64,7 @@ mod tests {
 
     #[test]
     fn aux_roundtrip_via_copier() {
-        let mut m = Machine::new(0);
+        let mut m = Machine::with_aux(0);
         let pattern: Vec<u8> = (0..256).map(|i| (i % 251) as u8).collect();
         m.load(0x4000, &pattern);
         move_block(&mut m, AUX_CMD_TO_AUX, 0x4000, 0x1000, 256);
@@ -78,7 +78,7 @@ mod tests {
 
     #[test]
     fn aux_length_clamps_at_edges() {
-        let mut m = Machine::new(0);
+        let mut m = Machine::with_aux(0);
         let pattern = [0xABu8; 256];
         m.load(0xFF00, &pattern);
         // Asking for 64 KB from $FF00 must move only the
@@ -91,11 +91,11 @@ mod tests {
 
     #[test]
     fn aux_persists_across_reboot() {
-        let mut bux = crate::Bux::boot_monitor();
-        let m = &mut bux.machines[0];
+        let mut m = Machine::with_aux(0);
+        m.reboot_with(crate::monitor::MONITOR_IMAGE, 0xE000);
         let pattern = [0x5Au8; 64];
         m.load(0x4000, &pattern);
-        move_block(m, AUX_CMD_TO_AUX, 0x4000, 0x2000, 64);
+        move_block(&mut m, AUX_CMD_TO_AUX, 0x4000, 0x2000, 64);
         m.reboot_with(crate::monitor::MONITOR_IMAGE, 0xE000);
         let aux = &m.ram()[RAM_PER_MACHINE..];
         assert_eq!(&aux[0x2000..0x2040], &pattern[..], "aux survives reboot");

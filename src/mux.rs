@@ -1,5 +1,5 @@
 //! The multiplexer: the box's one face to its human.
-//! - Display: four 280x192 screens composed into one 560x384
+//! - Display: eight 280x192 screens composed into one 1120x384
 //!   frame, 2x2.
 //! - Keyboard: one keyboard, automatic KVM switching — focus
 //!   follows the most recently active machine (joystick button
@@ -10,7 +10,7 @@
 
 use crate::machine::{SCREEN_H, SCREEN_W};
 
-pub const OUT_W: usize = SCREEN_W * 2;
+pub const OUT_W: usize = SCREEN_W * 4;
 pub const OUT_H: usize = SCREEN_H * 2;
 
 pub struct Multiplexer {
@@ -39,12 +39,12 @@ impl Multiplexer {
         self.focus = idx % crate::MACHINES;
     }
 
-    /// Compose four screens into the 560x384 frame:
-    /// machine 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right.
+    /// Compose eight screens into the 1120x384 frame:
+    /// machines 0-3 across the top, 4-7 across the bottom.
     pub fn compose(&mut self, screens: &[&[u8]]) -> &[u8] {
-        for (idx, screen) in screens.iter().enumerate().take(4) {
-            let ox = (idx % 2) * SCREEN_W;
-            let oy = (idx / 2) * SCREEN_H;
+        for (idx, screen) in screens.iter().enumerate().take(8) {
+            let ox = (idx % 4) * SCREEN_W;
+            let oy = (idx / 4) * SCREEN_H;
             for y in 0..SCREEN_H {
                 let src = y * SCREEN_W;
                 let dst = (oy + y) * OUT_W + ox;
@@ -75,23 +75,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn composite_is_560x384() {
-        assert_eq!(OUT_W, 560);
+    fn composite_is_1120x384() {
+        assert_eq!(OUT_W, 1120);
         assert_eq!(OUT_H, 384);
     }
 
     #[test]
     fn compose_places_quadrants() {
         let mut mux = Multiplexer::new();
-        let s0 = vec![10u8; SCREEN_W * SCREEN_H];
-        let s1 = vec![20u8; SCREEN_W * SCREEN_H];
-        let s2 = vec![30u8; SCREEN_W * SCREEN_H];
-        let s3 = vec![40u8; SCREEN_W * SCREEN_H];
-        let out = mux.compose(&[&s0, &s1, &s2, &s3]).to_vec();
-        assert_eq!(out[0], 10); // top-left
-        assert_eq!(out[SCREEN_W], 20); // top-right
-        assert_eq!(out[SCREEN_H * OUT_W], 30); // bottom-left
-        assert_eq!(out[SCREEN_H * OUT_W + SCREEN_W], 40); // bottom-right
+        let s: Vec<Vec<u8>> = (0..8)
+            .map(|i| vec![(i as u8 + 1) * 10; SCREEN_W * SCREEN_H])
+            .collect();
+        let refs: Vec<&[u8]> = s.iter().map(|v| &v[..]).collect();
+        let out = mux.compose(&refs).to_vec();
+        // Top row: machines 0-3 across.
+        assert_eq!(out[0], 10);
+        assert_eq!(out[SCREEN_W], 20);
+        assert_eq!(out[2 * SCREEN_W], 30);
+        assert_eq!(out[3 * SCREEN_W], 40);
+        // Bottom row: machines 4-7.
+        assert_eq!(out[SCREEN_H * OUT_W], 50);
+        assert_eq!(out[SCREEN_H * OUT_W + SCREEN_W], 60);
+        assert_eq!(out[SCREEN_H * OUT_W + 3 * SCREEN_W], 80);
     }
 
     #[test]

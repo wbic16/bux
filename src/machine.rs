@@ -34,6 +34,15 @@ pub trait Cpu {
     /// Execute up to `cycles` cycles against `ram`; return the
     /// cycles actually consumed.
     fn run(&mut self, ram: &mut [u8], cycles: u64) -> u64;
+
+    /// Pages (256-byte) this CPU wrote since the last
+    /// call, as a 512-bit map over the recorded state.
+    /// The default claims every page — always safe; a
+    /// core that tracks its writes (the clean-room 6502
+    /// does) lets the recorder diff only what changed.
+    fn take_dirty_pages(&mut self) -> [u64; 8] {
+        [u64::MAX; 8]
+    }
     /// CPU name for status reports.
     fn name(&self) -> &'static str;
     /// Serialize the CPU's full execution state (registers,
@@ -131,6 +140,9 @@ pub struct Machine {
     net_next_tx: u64,
     net_rx_rem: u64,
     net_tx_rem: u64,
+    /// Pages the host side wrote (device syncs, loads),
+    /// same map as the Cpu's dirty pages.
+    dirty_host: [u64; 8],
     cycles: u64,
     key_queue: std::collections::VecDeque<u8>,
     /// Joystick axes for this machine's player, -1.0..=1.0.
@@ -146,7 +158,7 @@ impl Machine {
         // above it starts blank. The core's u16 addresses
         // can only ever reach the first 64 KB — the aux
         // half is the copier's, by construction.
-        let mut ram = vec![0xEA; RAM_PER_MACHINE + crate::aux::AUX_BYTES];
+        let mut ram = vec![0xEA; RAM_PER_MACHINE + crate::AUX_PER_MACHINE];
         ram[RAM_PER_MACHINE..].fill(0);
         // The framebuffer lives in RAM (see FB_ADDR): start it
         // dark, with a lit pixel in each corner, so a fresh box
@@ -178,6 +190,7 @@ impl Machine {
             net_next_tx: 0,
             net_rx_rem: 0,
             net_tx_rem: 0,
+            dirty_host: [0; 8],
             cycles: 0,
             key_queue: std::collections::VecDeque::new(),
             joystick: (0.0, 0.0),
@@ -196,6 +209,7 @@ impl Machine {
     /// $FFFC/$FFFD is read when the core resets at install.
     pub fn load(&mut self, addr: u16, bytes: &[u8]) {
         let start = addr as usize;
+        self.mark_dirty_range(start, bytes.len());
         self.ram[start..start + bytes.len()].copy_from_slice(bytes);
     }
 
@@ -207,6 +221,55 @@ impl Machine {
         self.cpu = Box::new(cpu);
     }
 
+    /// A machine with the full aux store fitted (the
+    /// S1981 configuration), whatever the current model
+    /// year's geometry is. The addressable half carries
+    /// over; the aux half starts blank.
+    pub fn with_aux(id: usize) -> Self {
+        let mut m = Self::new(id);
+        let mut ram = vec![0xEA; RAM_PER_MACHINE + crate::aux::AUX_BYTES];
+        ram[..m.ram.len()].copy_from_slice(&m.ram);
+        ram[RAM_PER_MACHINE..].fill(0);
+        m.ram = ram;
+        m.dirty_host = [u64::MAX; 8];
+        m
+    }
+
+    /// Pages written since the last call, across the CPU
+    /// and the host side, as a 512-bit map over the
+    /// recorded state. The device pages ($DC00-$DFFF:
+    /// SSD buffer, text shadow tail, device registers)
+    /// are host-serviced every slice and always claimed.
+    pub fn take_dirty_pages(&mut self) -> [u64; 8] {
+        let mut d = self.cpu.take_dirty_pages();
+        for i in 0..8 {
+            d[i] |= self.dirty_host[i];
+        }
+        self.dirty_host = [0; 8];
+        for page in [220usize, 221, 223] {
+            d[page / 64] |= 1u64 << (page % 64);
+        }
+        d
+    }
+
+    fn mark_dirty(&mut self, addr: usize) {
+        let page = addr / 256;
+        if page < 512 {
+            self.dirty_host[page / 64] |= 1u64 << (page % 64);
+        }
+    }
+
+    fn mark_dirty_range(&mut self, start: usize, len: usize) {
+        if len == 0 {
+            return;
+        }
+        let first = start / 256;
+        let last = (start + len - 1) / 256;
+        for page in first..=last {
+            self.mark_dirty(page * 256);
+        }
+    }
+
     /// Cold-reboot with a boot image: fresh NOP-sled RAM with
     /// a dark framebuffer, the image loaded at `load_addr`,
     /// the clean-room 6502 installed and reset against it
@@ -216,8 +279,11 @@ impl Machine {
     pub fn reboot_with(&mut self, image: &[u8], load_addr: u16) {
         // The aux store persists across reboot, like the
         // SSD image; only the addressable half resets.
+        // The machine keeps its own fitted size, whatever
+        // the current model year's geometry is.
         let aux = self.ram[RAM_PER_MACHINE..].to_vec();
-        self.ram = vec![0xEA; RAM_PER_MACHINE + crate::aux::AUX_BYTES];
+        let total = self.ram.len();
+        self.ram = vec![0xEA; total];
         self.ram[RAM_PER_MACHINE..].copy_from_slice(&aux);
         for px in &mut self.ram[FB_ADDR..FB_ADDR + SCREEN_W * SCREEN_H] {
             *px = 0;
@@ -240,6 +306,7 @@ impl Machine {
         self.net_next_tx = 0;
         self.net_rx_rem = 0;
         self.net_tx_rem = 0;
+        self.dirty_host = [u64::MAX; 8];
     }
 
     pub fn cpu_name(&self) -> &'static str {
@@ -290,6 +357,7 @@ impl Machine {
     /// jump: the machine resumes from exactly this state.
     pub fn restore_state(&mut self, ram: &[u8], cpu_state: &[u8], cycles: u64) {
         self.ram[..ram.len()].copy_from_slice(ram);
+        self.dirty_host = [u64::MAX; 8];
         self.cpu.restore_state(cpu_state);
         self.cycles = cycles;
     }
@@ -360,6 +428,11 @@ impl Machine {
             .min(RAM_PER_MACHINE - dst.min(RAM_PER_MACHINE));
         if n == 0 {
             return;
+        }
+        if cmd == AUX_CMD_TO_AUX {
+            self.mark_dirty_range(RAM_PER_MACHINE + dst, n);
+        } else {
+            self.mark_dirty_range(dst, n);
         }
         let (main, aux) = self.ram.split_at_mut(RAM_PER_MACHINE);
         if cmd == AUX_CMD_TO_AUX {
@@ -448,16 +521,16 @@ mod tests {
         }
         assert_eq!(m.take_output(), Some(b'A'), "first byte crosses at once");
         assert_eq!(m.take_output(), None, "second byte still on the wire");
-        m.run_cycles(3906);
+        m.run_cycles(6666);
         assert_eq!(m.take_output(), Some(b'B'));
         assert_eq!(m.take_output(), None);
-        m.run_cycles(3906);
+        m.run_cycles(6667);
         assert_eq!(m.take_output(), Some(b'C'));
         assert_eq!(m.take_output(), None);
     }
 
     // Receive side: arrived bytes surface in NET_RX one
-    // per ~3,906 cycles (128 B/s at the S1979 clock),
+    // per ~6,667 cycles (150 B/s at the S1982 clock),
     // strobe set, in order.
     #[test]
     fn net_rx_arrives_at_link_rate() {
@@ -468,16 +541,16 @@ mod tests {
         m.run_cycles(256);
         assert_eq!(m.ram[NET_RX_ADDR], b'x' | 0x80, "first byte deposited");
         m.ram[NET_RX_ADDR] = 0; // software clears the strobe
-        m.run_cycles(2048);
+        m.run_cycles(4096);
         assert_eq!(m.ram[NET_RX_ADDR], 0, "second byte cannot arrive early");
-        m.run_cycles(2048);
+        m.run_cycles(4096);
         assert_eq!(m.ram[NET_RX_ADDR], b'y' | 0x80, "second byte at rate");
     }
 
     #[test]
-    fn ssd_capacity_is_8mb() {
-        assert_eq!(crate::ssd::SSD_BYTES, 8_388_608);
-        assert_eq!(crate::ssd::Ssd::blank().image.len(), 8_388_608);
+    fn ssd_capacity_is_10mb() {
+        assert_eq!(crate::ssd::SSD_BYTES, 10_485_760);
+        assert_eq!(crate::ssd::Ssd::blank().image.len(), 10_485_760);
     }
 
     // The S1977 SSD contract: a 512-byte sector round-trips
@@ -498,10 +571,10 @@ mod tests {
         m.run_cycles(512);
         assert_ne!(
             m.ram[SSD_CMD_ADDR], 0,
-            "a sector cannot land in 512 cycles at 262,144 B/s on a 500 KHz clock"
+            "a sector cannot land in 512 cycles at 614,400 B/s on a 1 MHz clock"
         );
         m.run_cycles(512);
-        assert_eq!(m.ram[SSD_CMD_ADDR], 0, "write completes by 1,024 cycles (977 exact)");
+        assert_eq!(m.ram[SSD_CMD_ADDR], 0, "write completes by 1,024 cycles (833 exact)");
         assert_eq!(m.ssd.image[0], 0);
         assert_eq!(m.ssd.image[250], 250);
         assert_eq!(m.ssd.image[251], 0);
@@ -510,7 +583,7 @@ mod tests {
         }
         m.ram[SSD_CMD_ADDR] = SSD_CMD_READ;
         m.run_cycles(1024);
-        assert_eq!(m.ram[SSD_CMD_ADDR], 0, "read completes by 1,024 cycles (977 exact)");
+        assert_eq!(m.ram[SSD_CMD_ADDR], 0, "read completes by 1,024 cycles (833 exact)");
         for i in 0..SECTOR {
             assert_eq!(m.ram[SSD_BUF + i], (i % 251) as u8, "byte {i}");
         }
@@ -531,6 +604,6 @@ mod tests {
 
     #[test]
     fn ram_is_64k() {
-        assert_eq!(Machine::new(1).ram().len(), 128 * 1024);
+        assert_eq!(Machine::new(1).ram().len(), 64 * 1024 + crate::AUX_PER_MACHINE);
     }
 }

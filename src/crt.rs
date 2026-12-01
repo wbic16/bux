@@ -1,4 +1,4 @@
-//! The high-res CRT: a 560x384 intensity buffer with phosphor
+//! The high-res CRT: a 1120x384 intensity buffer with phosphor
 //! persistence. Each presented frame excites the phosphor where
 //! the beam draws; between frames the phosphor decays by a fixed
 //! factor. This is the render model the front-end displays —

@@ -31,15 +31,16 @@ pub const NET_TX_DATA: usize = 0xDFFD;
 pub const NET_TX_CTRL: usize = 0xDFFE;
 
 /// The link rate: 262,144 cycles/sec ÷ 128 bytes/sec.
-/// Aperture link rate, bytes per second — 128 B/s from
-/// the founding through S1979 (MODELS.md).
-pub const NET_BYTES_PER_SEC: u64 = 128;
+/// Aperture link rate, bytes per second — 150 B/s from
+/// S1982 (128 B/s from the founding through S1981;
+/// MODELS.md).
+pub const NET_BYTES_PER_SEC: u64 = 150;
 
 /// Cycles until the next byte may cross, with the
 /// fractional remainder carried in `rem`, so the rate
-/// is exact at any clock. At the S1979 clock:
-/// 500,000 / 128 = 3,906.25 — spacings run
-/// 3,906, 3,906, 3,906, 3,907, ...
+/// is exact at any clock. At the S1982 clock:
+/// 1,000,000 / 150 = 6,666.67 — spacings run
+/// 6,666, 6,667, 6,667, 6,666, ...
 pub fn net_spacing(rem: &mut u64) -> u64 {
     let base = crate::CPU_HZ / NET_BYTES_PER_SEC;
     *rem += crate::CPU_HZ % NET_BYTES_PER_SEC;

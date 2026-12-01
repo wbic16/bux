@@ -1,14 +1,15 @@
-//! Cascading clocks: four 256 KHz clocks, all slightly out of
-//! phase with each other — the way four real machines in one box
+//! Cascading clocks: eight 1 MHz clocks, all slightly out of
+//! phase with each other — the way real machines in one box
 //! would actually run. The phase offsets are fixed constants of
-//! the design (a quarter period apart), so the interleave is
+//! the design (an eighth period apart), so the interleave is
 //! deterministic and checkpoint + replay stays exact.
 
 use crate::{CPU_HZ, MACHINES};
 
-/// Phase offset of machine `idx`, in cycles: 0, 1/4, 1/2, 3/4.
+/// Phase offset of machine `idx`, in cycles:
+/// idx/MACHINES of a period.
 pub fn phase_offset(idx: usize) -> f64 {
-    (idx % MACHINES) as f64 * 0.25
+    (idx % MACHINES) as f64 / MACHINES as f64
 }
 
 /// The cascading scheduler. Given the machines' current cycle
@@ -67,9 +68,9 @@ mod tests {
     #[test]
     fn phases_are_quarter_period_apart() {
         assert_eq!(phase_offset(0), 0.0);
-        assert_eq!(phase_offset(1), 0.25);
-        assert_eq!(phase_offset(2), 0.5);
-        assert_eq!(phase_offset(3), 0.75);
+        assert_eq!(phase_offset(1), 0.125);
+        assert_eq!(phase_offset(2), 0.25);
+        assert_eq!(phase_offset(3), 0.375);
     }
 
     #[test]

@@ -201,8 +201,12 @@ impl Neverlost {
                 fork.head_index += 1;
                 let idx = fork.head_index;
                 let cyc = m.cycles();
+                let dirty = m.take_dirty_pages();
                 let ram = m.ram();
                 for page in 0..fork.shadow.len() / 256 {
+                    if dirty[page / 64] >> (page % 64) & 1 == 0 {
+                        continue;
+                    }
                     let start = page * 256;
                     if fork.shadow[start..start + 256] != ram[start..start + 256] {
                         for i in start..start + 256 {
@@ -275,6 +279,49 @@ impl Neverlost {
         }
         let cpu_cycle = (fork.slice_cycles[index as usize] as i64 + fork.cpu_cycle_offset) as u64;
         (ram, fork.cpus.get(index, cpu_cycle))
+    }
+
+    /// Audit a fork end to end (neverlost 1.0): replay
+    /// its journal from genesis into a scratch state,
+    /// checking every event's `old` against the replay
+    /// as it goes, and confirm that each checkpoint
+    /// index — and the head — matches the state the
+    /// store holds. The journal alone must rebuild what
+    /// the checkpoints claim.
+    pub fn verify(&self, f: ForkId) -> bool {
+        let fork = &self.forks[f];
+        let mut scratch: Vec<u8> = fork.genesis.to_vec();
+        let mut ev = 0usize;
+        let mut targets: Vec<(u64, Option<&[u8]>)> = fork
+            .checkpoints
+            .iter()
+            .map(|(i, s)| (*i, Some(&s[..])))
+            .collect();
+        targets.push((fork.head_index, None));
+        for (index, state) in &targets {
+            while ev < fork.journal.len() && fork.journal[ev].index <= *index {
+                let e = &fork.journal[ev];
+                if scratch[e.addr as usize] != e.old {
+                    return false;
+                }
+                scratch[e.addr as usize] = e.new;
+                ev += 1;
+            }
+            match state {
+                Some(s) => {
+                    if scratch.as_slice() != *s {
+                        return false;
+                    }
+                }
+                None => {
+                    let (ram, _) = self.state_at(f, *index);
+                    if scratch != ram {
+                        return false;
+                    }
+                }
+            }
+        }
+        ev == fork.journal.len()
     }
 
     /// The jump: restore a recorded index into a machine —
@@ -424,31 +471,60 @@ mod tests {
     #[test]
     fn aux_store_is_recorded_state() {
         use crate::aux::*;
-        let mut bux = Bux::boot_monitor();
+        let mut m = Machine::with_aux(0);
+        m.reboot_with(crate::monitor::MONITOR_IMAGE, 0xE000);
         let mut nl = Neverlost::new();
-        let f = nl.begin(&bux.machines[0]);
-        nl.step(&mut bux.machines[0], f, 50_000);
+        let f = nl.begin(&m);
+        nl.step(&mut m, f, 50_000);
         let pattern: Vec<u8> = (0..64).map(|i| (i * 3 % 251) as u8).collect();
-        {
-            let m = &mut bux.machines[0];
-            m.load(0x4000, &pattern);
-            m.load(AUX_SRC_LO as u16, &0x4000u16.to_le_bytes());
-            m.load(AUX_DST_LO as u16, &0x1000u16.to_le_bytes());
-            m.load(AUX_LEN_LO as u16, &64u16.to_le_bytes());
-            m.load(AUX_CMD_ADDR as u16, &[AUX_CMD_TO_AUX]);
-        }
-        nl.step(&mut bux.machines[0], f, 50_000);
+        m.load(0x4000, &pattern);
+        m.load(AUX_SRC_LO as u16, &0x4000u16.to_le_bytes());
+        m.load(AUX_DST_LO as u16, &0x1000u16.to_le_bytes());
+        m.load(AUX_LEN_LO as u16, &64u16.to_le_bytes());
+        m.load(AUX_CMD_ADDR as u16, &[AUX_CMD_TO_AUX]);
+        nl.step(&mut m, f, 50_000);
         let head = nl.head_index(f);
         let (ram, _) = nl.state_at(f, head);
-        assert_eq!(ram, bux.machines[0].ram(), "reconstruction covers aux");
+        assert_eq!(ram, m.ram(), "reconstruction covers aux");
         assert_eq!(
             &ram[crate::RAM_PER_MACHINE + 0x1000..crate::RAM_PER_MACHINE + 0x1040],
             &pattern[..],
             "the copier's block is in the record"
         );
-        let mut m2 = Machine::new(9);
+        let mut m2 = Machine::with_aux(9);
         nl.load_into(&mut m2, f, head);
-        assert_eq!(m2.ram(), bux.machines[0].ram(), "the jump restores aux too");
+        assert_eq!(m2.ram(), m.ram(), "the jump restores aux too");
+    }
+
+    // Host writes between steps (a load) are journaled
+    // too — the dirty map covers them, not just the
+    // core's writes.
+    #[test]
+    fn host_writes_are_journaled() {
+        let mut bux = Bux::boot_monitor();
+        let mut nl = Neverlost::new();
+        let f = nl.begin(&bux.machines[0]);
+        nl.step(&mut bux.machines[0], f, 30_000);
+        bux.machines[0].load(0x4000, &[0xDE, 0xAD, 0xBE, 0xEF]);
+        nl.step(&mut bux.machines[0], f, 30_000);
+        let head = nl.head_index(f);
+        let (ram, _) = nl.state_at(f, head);
+        assert_eq!(&ram[0x4000..0x4004], &[0xDE, 0xAD, 0xBE, 0xEF]);
+        assert_eq!(ram, bux.machines[0].ram());
+    }
+
+    // verify(): an honest journal passes; a tampered
+    // one fails.
+    #[test]
+    fn verify_audits_the_journal() {
+        let mut bux = Bux::boot_monitor();
+        let mut nl = Neverlost::new();
+        let f = nl.begin(&bux.machines[0]);
+        nl.step(&mut bux.machines[0], f, 300_000);
+        assert!(nl.verify(f), "the recorded journal must audit clean");
+        assert!(!nl.forks[f].journal.is_empty());
+        nl.forks[f].journal[0].new ^= 0xFF;
+        assert!(!nl.verify(f), "a tampered event must fail the audit");
     }
 
     // One machine-second from cold boot, measured: the

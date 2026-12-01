@@ -6,23 +6,27 @@ journal, phext 0x02 succession / 0x03 forks) and Delta
 Scroll (its compressor) are in this tree, with the
 state-store benchmark as `examples/neverlost_bench.rs`.
 
-## S1981 — the Memory Product (release 1.0)
+## S1982 — the Deliverable (release 1.0)
 
-The third model year is a memory product: the box doubles
-to **512 KB** — 128 KB per machine. A 6502 addresses
-64 KB, so the new memory arrives the era's way: an
-**auxiliary store** of 64 KB per machine, reached through
-a **block copier** in the device page (`src/aux.rs`).
-Software names source, destination, and length; the host
-moves the block, the way DMA block-move hardware did. The
-aux store persists across reboots, and it is recorded
-state in full: neverlost's record of a machine is its
-whole 128 KB, and a jump restores both halves.
+The 1982 model is the generation change (G2) and the
+journey's named deliverable: time travel, shipped. Eight
+cores at 1 MHz, a bigger drive, a faster link — and
+**neverlost 1.0**, the state store grown up: the core
+reports the pages it writes, so the recorder diffs only
+what changed (interactive recording overhead fell from
+356% to 63%), and `verify()` audits any fork end to end —
+the journal alone must rebuild what the checkpoints claim.
 
-- **CPU**: quad-core, 500 KHz per core (500,000 Hz;
-  2,000,000 cycles/sec across the quad), on **cascading
-  clocks** — fixed quarter-period phase offsets, so
-  replay stays deterministic. The core in the slot
+Per MODELS.md the generation rebalances: 512 KB across
+**eight** machines at 64 KB addressable each — the aux
+store is traded for cores this year and returns in S1984
+when the line steps to 1 MB. The copier device stands in
+the tree; on this geometry its registers are inert.
+
+- **CPU**: eight cores, **1 MHz per core** (1,000,000 Hz;
+  8,000,000 cycles/sec aggregate), on **cascading
+  clocks** — fixed eighth-period phase offsets, so replay
+  stays deterministic. The core in the slot
   (`src/machine.rs`, trait `Cpu`) is **our own clean-room
   NMOS 6502** (`src/cpu6502.rs`, MIT, Copyright (c)
   Phext, Inc.), proven against the public acceptance
@@ -33,40 +37,38 @@ whole 128 KB, and a jump restores both halves.
   passing). That proof ran at the core's landing
   (EE 1711); the core here is byte-identical to the
   proven one (src/cpu6502.rs sha256
-  3b906b84987790f29d07c65e9851f45eb0774fc04395c3f7da2712241e726e29).
-- **RAM**: **512 KB total** — per machine, 64 KB
-  addressable plus the 64 KB aux store. Copier registers
-  at $DFF1-$DFF7 (source, destination, length, command);
-  lengths clamp at the spaces' edges. The widening is
-  carried honestly through the state store: journal
-  events address the full 128 KB (u32 addresses), and
-  the slice diff covers every page.
-- **Display**: 560x384 — four multiplexed 280x192 screens
-  in a 2x2 grid on the 20" orange OLED panel (in 1977a
-  the orange is phosphor emission in a flat panel; the
-  decay is the display's physics, modeled in `src/crt.rs`).
-- **Storage**: an **8 MB SSD per machine at 256 KB/s**
+  3b906b84987790f29d07c65e9851f45eb0774fc04395c3f7da2712241e726e29)
+  — its only change since is recorder plumbing (a
+  dirty-page map), no behavioral change.
+- **RAM**: 512 KB total, 64 KB addressable per machine.
+- **Display**: 1120x384 — eight multiplexed 280x192
+  screens in a 4x2 grid on the 20" orange OLED panel (in
+  1977a the orange is phosphor emission in a flat panel;
+  the decay is the display's physics, `src/crt.rs`).
+- **Storage**: a **10 MB SSD per machine at 0.6 MB/s**
   (`src/ssd.rs`) — sector device at $DFF8-$DFFB, buffer
-  at $DC00, rate kept exact at this clock by fractional
-  byte credit (977 cycles per sector) — plus one 1.2 MB
+  at $DC00, rate exact at this clock by fractional byte
+  credit (833 cycles per sector) — plus one 1.2 MB
   floppy drive per CPU (1,228,800 bytes).
 - **Network**: the **Aperture Shift link** (`src/net.rs`)
-  — **128 bytes/sec**, exact by remainder-carried spacing
-  (3,906.25 cycles per byte on average). Receive $DFFC,
-  transmit $DFFD/$DFFE.
-- **State store**: neverlost + Delta Scroll, measured by
-  the benchmark on each model year — journal costs are
-  per-cycle and clock-invariant; storage per machine-hour
-  is in single-digit megabytes idle.
+  steps to **150 bytes/sec**, exact by remainder-carried
+  spacing (6,666.67 cycles per byte on average). Receive
+  $DFFC, transmit $DFFD/$DFFE.
+- **State store — neverlost 1.0**: delta journal over
+  dirty pages, Delta Scroll compression, forks, the
+  jump, and the audit. Measured on this model by the
+  benchmark: journal 0.008–1.226 B/cycle by workload,
+  any recorded state reachable in microseconds, an idle
+  machine-hour of archive ≈ 12 MB at this clock.
 - **Input**: one keyboard with automatic KVM switching,
   delivered through a queue so no keystroke is ever lost
-  (EE 1868); four joysticks, one per player.
+  (EE 1868); eight joysticks, one per player.
 - **Audio**: multiplexed — the focused machine's speaker
   wins unless another machine is sounding.
 - **Frame selector**: libphext-rs on the simulator side
   (`src/frame_selector.rs`).
 
-Boot: four copies of the **Phext, Inc. ROM** — our
+Boot: eight copies of the **Phext, Inc. ROM** — our
 clean-room monitor, the shipped firmware of the Bux line
 (`monitor/monitor.asm`), its banner stating this model's
 memory and clock — one per machine, under the
@@ -74,18 +76,22 @@ multiplexer. Users may import their own ROMs per machine
 (converted to phexts on import); the Phext, Inc. ROM is
 the shipped default.
 
-Lineage: S1977, the Founding Quad, stands at tag
-`s1977-1.0`; S1979, the Clock Product, at `s1979-1.0`.
-Specs and measured stream figures per year are recorded
-in the Reboot programme's MODELS.md.
+Lineage: S1977, the Founding Quad, at tag `s1977-1.0`;
+S1979, the Clock Product, at `s1979-1.0`; S1981, the
+Memory Product, at `s1981-1.0`. Specs and measured
+stream figures per year are recorded in the Reboot
+programme's MODELS.md.
 
 ## Prices (in-sim economy, Exo Bucks)
 
+The list is linear — a box is its machines at 1,250
+each, the SSD fit adds 5,000 per box:
+
 - Single base machine: 1,250
-- SSD upgrade: 5,000
-- Quad machine (this box): 5,000
-- Quad + SSD: 10,000
+- SSD upgrade (per box): 5,000
+- Quad machine: 5,000 · Quad + SSD: 10,000
 - Single + SSD: 6,250
+- **Oct machine (this box): 10,000 · Oct + SSD: 15,000**
 
 ## Build
 
@@ -95,13 +101,14 @@ cargo test
 cargo run        # boots the box headless, writes bux-frame.pgm
 ```
 
-The test suite covers the clock cascade, the
-multiplexer, the clean-room core, the monitor's boot and
-echo at text level, all three devices at their rated
-behavior (SSD, Aperture link, aux copier), the state
-store's byte-exact reconstruction and execution-true
-jumps — now over 128 KB states — and the EE 1868
-phantom-key regressions. The workstation that renders
-this machine lives in wbic16/time-computer.
+The test suite (32 tests) covers the clock cascade at
+eighth-period phases, the 4x2 multiplexer, the
+clean-room core, the monitor's boot and echo at text
+level, all devices at their rated behavior, the state
+store's byte-exact reconstruction, execution-true
+jumps, dirty-page journaling of host writes, the
+verify() audit (including its tamper-negative), and
+the EE 1868 phantom-key regressions. The workstation
+that renders this machine lives in wbic16/time-computer.
 
 Copyright (c) Phext, Inc.

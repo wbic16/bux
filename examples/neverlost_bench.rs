@@ -1,6 +1,6 @@
 //! The state-store benchmark (December Track B #3):
 //! journal cost per cycle, traversal latency, and
-//! storage per machine-hour for the current model year (S1981),
+//! storage per machine-hour for the current model year (S1982),
 //! measured against the MODELS.md per-cycle accounting.
 //!
 //! Run: cargo run --release --example neverlost_bench
@@ -22,7 +22,7 @@ use bux::neverlost::{ForkId, Neverlost, EVENT_WIRE_BYTES};
 use bux::Bux;
 use std::time::Instant;
 
-const HOUR_CYCLES: u64 = 1_800_000_000; // 3,600 s at 500,000 Hz (S1979)
+const HOUR_CYCLES: u64 = 3_600_000_000; // 3,600 s at 1,000,000 Hz (S1982)
 
 fn type_str(m: &mut Machine, s: &str) {
     for b in s.bytes() {
@@ -104,7 +104,7 @@ fn print_row(r: &Row) {
 }
 
 fn main() {
-    println!("## neverlost state-store benchmark — current model (S1981)\n");
+    println!("## neverlost state-store benchmark — current model (S1982)\n");
 
     // ---- Workload 1: idle, 10 machine-seconds from cold.
     let (idle, idle_bare_ms) = {
@@ -113,15 +113,15 @@ fn main() {
         let f = nl.begin(&bux.machines[0]);
         let m = &mut bux.machines[0];
         let t = Instant::now();
-        nl.step(m, f, 5_000_000);
+        nl.step(m, f, 10_000_000);
         let wall = t.elapsed().as_secs_f64() * 1e3;
         let mut bux2 = Bux::boot_monitor();
         let t = Instant::now();
-        run_bare(5_000_000, &mut bux2.machines[0]);
+        run_bare(10_000_000, &mut bux2.machines[0]);
         (
             Row {
                 name: "idle (boot + prompt, 10 s from cold)",
-                cycles: 5_000_000,
+                cycles: 10_000_000,
                 events: nl.journal_events(f),
                 wall_ms: wall,
                 bare_ms: t.elapsed().as_secs_f64() * 1e3,
@@ -207,7 +207,7 @@ fn main() {
         assert_eq!(m.ram()[0x4001], m.ram()[0x4000].wrapping_add(1), "loop stores land");
         let e0 = nl.journal_events(f);
         let t = Instant::now();
-        nl.step(m, f, 1_310_720);
+        nl.step(m, f, 5_000_000);
         let wall = t.elapsed().as_secs_f64() * 1e3;
         let events = nl.journal_events(f) - e0;
         let mut bux2 = Bux::boot_monitor();
@@ -223,10 +223,10 @@ fn main() {
             }
         }
         let t = Instant::now();
-        run_bare(1_310_720, m2);
+        run_bare(5_000_000, m2);
         Row {
             name: "store loop segment (5 s, 1 store / 18 cycles)",
-            cycles: 1_310_720,
+            cycles: 5_000_000,
             events,
             wall_ms: wall,
             bare_ms: t.elapsed().as_secs_f64() * 1e3,
@@ -312,8 +312,8 @@ fn main() {
         inter_journal_hour as usize + inter_cpu_hour as usize + nl2.stored_bytes()
     );
     println!(
-        "\nReference points: a snapshot-per-slice design would store {} bytes for the same hour (131,072 B x slices). The S1981 worst-case journal ceiling is 4 B/cycle (four cores storing every cycle) = {} bytes per machine-hour.",
-        131_072u64 * slices,
+        "\nReference points: a snapshot-per-slice design would store {} bytes for the same hour (65,536 B x slices). The S1982 worst-case journal ceiling is 4 B/cycle (four cores storing every cycle) = {} bytes per machine-hour.",
+        65_536u64 * slices,
         4u64 * HOUR_CYCLES
     );
 }

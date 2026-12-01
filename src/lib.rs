@@ -2,8 +2,8 @@
 //!
 //! Four Apple II-class machines slapped into one box with low-tech
 //! interconnects: quad 6502-class CPUs at 256 KHz (262,144 Hz) on cascading
-//! clocks (all slightly out of phase), four 280x192 screens
-//! multiplexed into one 560x384 phosphor CRT, one keyboard with
+//! clocks (all slightly out of phase), eight 280x192 screens
+//! multiplexed into one 1120x384 phosphor CRT, one keyboard with
 //! automatic KVM switching, four joysticks, one 1.2 MB floppy
 //! drive per CPU, multiplexed audio, and a universal frame
 //! selector backed by libphext on the simulator side.
@@ -35,19 +35,27 @@ use machine::Machine;
 use mux::Multiplexer;
 
 /// Machines per box. The quad in quad-core.
-pub const MACHINES: usize = 4;
+pub const MACHINES: usize = 8;
 /// Addressable RAM per machine: 64 KB (the 6502's whole
-/// world). The S1981 memory product adds an equal aux
-/// store per machine (crate::aux), reached through the
-/// block copier: 128 KB per machine, 512 KB per box.
+/// world).
 pub const RAM_PER_MACHINE: usize = 64 * 1024;
-/// CPU clock per machine, Hz. The current model year
-/// (S1979, the clock product) runs 500 KHz. The founding
-/// S1977 ran 262,144 Hz (2^18, powers of two throughout)
-/// and remains at tag s1977-1.0.
-pub const CPU_HZ: u64 = 500_000;
 
-/// The box: four machines, one scheduler, one multiplexer,
+/// Aux store fitted per machine in the current model
+/// year. S1981 fitted 64 KB (512 KB across four
+/// machines); the S1982 Deliverable trades the aux
+/// store for four more cores — 512 KB across eight
+/// machines at 64 KB each — and it returns in S1984
+/// when the line steps to 1 MB. The copier device
+/// (crate::aux) stands regardless; an unfitted
+/// machine's registers are inert.
+pub const AUX_PER_MACHINE: usize = 0;
+/// CPU clock per machine, Hz. The current model year
+/// (S1982, the Deliverable) runs 1 MHz across eight
+/// cores. S1979 ran 500 KHz (tag s1979-1.0); the
+/// founding S1977 ran 262,144 Hz (tag s1977-1.0).
+pub const CPU_HZ: u64 = 1_000_000;
+
+/// The box: eight machines, one scheduler, one multiplexer,
 /// one CRT, one frame selector.
 pub struct Bux {
     pub machines: Vec<Machine>,
@@ -85,7 +93,7 @@ impl Bux {
     }
 
     /// Run the whole box for `seconds` of machine time. The
-    /// cascading scheduler interleaves the four out-of-phase
+    /// cascading scheduler interleaves the eight out-of-phase
     /// clocks deterministically.
     pub fn run(&mut self, seconds: f64) {
         let events = self.scheduler.due_events(&self.machines, seconds);
@@ -113,7 +121,7 @@ impl Bux {
         self.machines.iter().map(|m| m.cycles()).sum()
     }
 
-    /// Composite geometry: 560x384, four 280x192 screens in a 2x2 grid.
+    /// Composite geometry: 1120x384, eight 280x192 screens in a 4x2 grid.
     pub fn composite_size(&self) -> (usize, usize) {
         (SCREEN_W, SCREEN_H)
     }

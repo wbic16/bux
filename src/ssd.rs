@@ -1,4 +1,4 @@
-//! The S1977 SSD: 8 MB of solid-state storage at 256 KB/s —
+//! The SSD line: 8 MB at 256 KB/s in the founding S1977;
 //! the founding timeline's decisive device (replay
 //! adjustment #5: the SSD breakthrough at the beginning of
 //! the PC industry, no HDD era). One SSD per machine,
@@ -23,15 +23,15 @@
 //!
 //! Copyright (c) 2026 Phext, Inc. MIT license.
 
-/// Total capacity: 8 MiB, the founding drive.
-pub const SSD_BYTES: usize = 8_388_608;
+/// Total capacity: 10 MiB — the S1982 drive (the
+/// founding S1977 carried 8 MiB).
+pub const SSD_BYTES: usize = 10_485_760;
 
 /// The drive's transfer rate, bytes per second:
 /// 256 KiB/s from the founding breakthrough, held
-/// across the S1979 clock product — the faster
-/// clock spends more cycles per byte, it does
-/// not make the drive faster.
-pub const SSD_BYTES_PER_SEC: u64 = 262_144;
+/// across the S1979 clock product; the S1982 drive
+/// steps to 0.6 MB/s (614,400 B/s).
+pub const SSD_BYTES_PER_SEC: u64 = 614_400;
 
 /// One sector, the transfer unit.
 pub const SECTOR: usize = 512;
