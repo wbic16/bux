@@ -50,6 +50,10 @@ mod tests {
             lit > 400,
             "banner should light hundreds of pixels, got {lit}"
         );
+        assert!(
+            lit < 4000,
+            "only the banner should be lit on a cleared screen, got {lit}"
+        );
         // The text shadow's first row holds the banner's first line.
         let shadow = &m.ram()[0xD400..0xD400 + 40];
         assert_eq!(&shadow[..15], b"PHEXT, INC. ROM");

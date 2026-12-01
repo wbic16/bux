@@ -84,6 +84,7 @@ CLEAR:  LDA #$00
         STA PTR+1
         LDY #$00
         LDX #$D2
+        LDA #$00
 CL_1:   STA (PTR),Y
         INY
         BNE CL_1
@@ -96,6 +97,7 @@ CL_1:   STA (PTR),Y
         STA PTR+1
         LDY #$00
         LDX #$04
+        LDA #$00
 CL_2:   STA (PTR),Y
         INY
         BNE CL_2
