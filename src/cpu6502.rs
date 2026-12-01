@@ -1131,6 +1131,43 @@ impl Cpu for Cpu6502 {
         spent
     }
 
+    fn snapshot_state(&self) -> Vec<u8> {
+        // 20 bytes: a x y s p, pc (LE), cycles (LE), then
+        // irq_line, nmi_line, nmi_prev, nmi_pending, halted
+        // as 0/1 bytes. Every field that shapes the next
+        // instruction is here — a restore resumes exactly.
+        let mut v = Vec::with_capacity(20);
+        v.extend_from_slice(&[self.a, self.x, self.y, self.s, self.p]);
+        v.extend_from_slice(&self.pc.to_le_bytes());
+        v.extend_from_slice(&self.cycles.to_le_bytes());
+        v.extend_from_slice(&[
+            self.irq_line as u8,
+            self.nmi_line as u8,
+            self.nmi_prev as u8,
+            self.nmi_pending as u8,
+            self.halted as u8,
+        ]);
+        v
+    }
+
+    fn restore_state(&mut self, state: &[u8]) {
+        if state.len() != 20 {
+            return;
+        }
+        self.a = state[0];
+        self.x = state[1];
+        self.y = state[2];
+        self.s = state[3];
+        self.p = state[4];
+        self.pc = u16::from_le_bytes([state[5], state[6]]);
+        self.cycles = u64::from_le_bytes(state[7..15].try_into().unwrap());
+        self.irq_line = state[15] != 0;
+        self.nmi_line = state[16] != 0;
+        self.nmi_prev = state[17] != 0;
+        self.nmi_pending = state[18] != 0;
+        self.halted = state[19] != 0;
+    }
+
     fn name(&self) -> &'static str {
         "bux 6502 (clean-room, MIT)"
     }

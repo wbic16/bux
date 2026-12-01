@@ -36,6 +36,15 @@ pub trait Cpu {
     fn run(&mut self, ram: &mut [u8], cycles: u64) -> u64;
     /// CPU name for status reports.
     fn name(&self) -> &'static str;
+    /// Serialize the CPU's full execution state (registers,
+    /// program counter, internal latches) for the state
+    /// store. A core that cannot snapshot returns an empty
+    /// vec; restoring an empty snapshot is a no-op.
+    fn snapshot_state(&self) -> Vec<u8> {
+        Vec::new()
+    }
+    /// Restore a state produced by `snapshot_state`.
+    fn restore_state(&mut self, _state: &[u8]) {}
 }
 
 /// PLACEHOLDER core: a NOP sled. RAM is filled with 0xEA (NOP)
@@ -62,6 +71,14 @@ impl Cpu for NopCpu {
     }
     fn name(&self) -> &'static str {
         "nop-sled placeholder (6502 lands here)"
+    }
+    fn snapshot_state(&self) -> Vec<u8> {
+        self.pc.to_le_bytes().to_vec()
+    }
+    fn restore_state(&mut self, state: &[u8]) {
+        if state.len() == 2 {
+            self.pc = u16::from_le_bytes([state[0], state[1]]);
+        }
     }
 }
 
@@ -244,6 +261,21 @@ impl Machine {
 
     pub fn cycles(&self) -> u64 {
         self.cycles
+    }
+
+    /// The CPU's serialized execution state, for the
+    /// state store.
+    pub fn cpu_snapshot(&self) -> Vec<u8> {
+        self.cpu.snapshot_state()
+    }
+
+    /// Restore a machine state wholesale — RAM bytes, CPU
+    /// state, and the cycle count. This is the neverlost
+    /// jump: the machine resumes from exactly this state.
+    pub fn restore_state(&mut self, ram: &[u8], cpu_state: &[u8], cycles: u64) {
+        self.ram[..ram.len()].copy_from_slice(ram);
+        self.cpu.restore_state(cpu_state);
+        self.cycles = cycles;
     }
 
     /// A byte arrives from the wire (the host/lab side of
