@@ -73,4 +73,65 @@ mod tests {
             "typed A should be echoed into the text shadow"
         );
     }
+
+    // Regression (EE 1868, Will 2026-12-01): RAM powers up as
+    // a 0xEA NOP sled, and 0xEA at the keyboard register
+    // $DFF0 has bit 7 set — the monitor read it as a phantom
+    // 'J' keypress, so every machine booted with J already
+    // typed and HELP ran as "JHELP" -> "?". Pixel counts
+    // could not see it; this test reads the text shadow.
+    // The boot line must be exactly empty.
+    #[test]
+    fn boot_line_is_empty_no_phantom_key() {
+        let mut m = Machine::new(0);
+        m.load(MONITOR_LOAD_ADDR, MONITOR_IMAGE);
+        m.install_cpu6502();
+        m.run_cycles(15 * crate::CPU_HZ);
+        let ram = m.ram();
+        assert_eq!(
+            ram[crate::machine::KBD_ADDR], 0,
+            "keyboard register must idle clear"
+        );
+        let shadow = &ram[0xD400..0xD400 + 24 * 40];
+        let row = |r: usize| &shadow[r * 40..r * 40 + 40];
+        assert_eq!(&row(5)[..6], b"READY.");
+        assert_eq!(&row(6)[..2], b"> ");
+        assert_eq!(row(6)[2], 0, "phantom byte echoed at the boot prompt");
+        assert_eq!(ram[0x1B], 0, "LINELEN must be 0 at the boot prompt");
+    }
+
+    // Regression (EE 1868, second half): keys sent in a
+    // burst — all of them before the machine runs again —
+    // must all arrive, in order. The old 1-deep latch
+    // overwrote them (H, E, L lost; only P survived).
+    #[test]
+    fn burst_keys_are_never_lost() {
+        let mut m = Machine::new(0);
+        m.load(MONITOR_LOAD_ADDR, MONITOR_IMAGE);
+        m.install_cpu6502();
+        m.run_cycles(15 * crate::CPU_HZ);
+        for &b in b"HELP\r" {
+            m.key_input(b);
+        }
+        m.run_cycles(2 * crate::CPU_HZ);
+        let shadow = &m.ram()[0xD400..0xD400 + 24 * 40];
+        let text: String = shadow
+            .iter()
+            .map(|&b| {
+                if (0x20..0x7F).contains(&b) {
+                    b as char
+                } else {
+                    '\n'
+                }
+            })
+            .collect();
+        assert!(
+            text.contains("HELP - THIS TEXT"),
+            "HELP must answer with its text, got:\n{text}"
+        );
+        assert!(
+            !text.contains("JHELP"),
+            "the line must not be polluted, got:\n{text}"
+        );
+    }
 }

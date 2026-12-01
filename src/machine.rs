@@ -81,13 +81,27 @@ impl Drive {
     }
 }
 
+/// Zero the regions machine software treats as workspace:
+/// zero page + stack ($0000-$01FF) and the monitor's data
+/// area ($D400-$DFFF: text shadow, line buffer, free RAM,
+/// keyboard register). The framebuffer ($0200-$D3FF) and
+/// program/ROM space are the caller's concern.
+fn zero_workspace(ram: &mut [u8]) {
+    for b in &mut ram[0x0000..0x0200] {
+        *b = 0;
+    }
+    for b in &mut ram[0xD400..0xE000] {
+        *b = 0;
+    }
+}
+
 pub struct Machine {
     pub id: usize,
     ram: Vec<u8>,
     cpu: Box<dyn Cpu>,
     pub drive: Drive,
     cycles: u64,
-    key_latch: Option<u8>,
+    key_queue: std::collections::VecDeque<u8>,
     /// Joystick axes for this machine's player, -1.0..=1.0.
     pub joystick: (f32, f32),
     pub button: bool,
@@ -108,13 +122,19 @@ impl Machine {
         ram[FB_ADDR + SCREEN_W - 1] = 255;
         ram[FB_ADDR + SCREEN_W * (SCREEN_H - 1)] = 255;
         ram[FB_ADDR + SCREEN_W * SCREEN_H - 1] = 255;
+        // The monitor's workspace powers up clean — above all
+        // the keyboard register at $DFF0, which must read "no
+        // key waiting" (bit 7 clear) at boot. (EE 1868: the
+        // 0xEA sled fill left 0xEA there, and the monitor read
+        // it as a phantom 'J' keypress.)
+        zero_workspace(&mut ram);
         Machine {
             id,
             ram,
             cpu: Box::new(NopCpu { pc: 0 }),
             drive: Drive::blank(&format!("BUX{}", id)),
             cycles: 0,
-            key_latch: None,
+            key_queue: std::collections::VecDeque::new(),
             joystick: (0.0, 0.0),
             button: false,
             speaker: false,
@@ -153,10 +173,11 @@ impl Machine {
         for px in &mut self.ram[FB_ADDR..FB_ADDR + SCREEN_W * SCREEN_H] {
             *px = 0;
         }
+        zero_workspace(&mut self.ram);
         self.load(load_addr, image);
         self.install_cpu6502();
         self.cycles = 0;
-        self.key_latch = None;
+        self.key_queue.clear();
     }
 
     pub fn cpu_name(&self) -> &'static str {
@@ -164,17 +185,29 @@ impl Machine {
     }
 
     pub fn run_cycles(&mut self, cycles: u64) {
-        // Keyboard register sync: if the host latch holds a
-        // key and the register's strobe is clear, deposit the
-        // key (bit 7 set) where the machine's software polls.
-        if self.ram[KBD_ADDR] & 0x80 == 0 {
-            if let Some(b) = self.key_latch {
-                self.ram[KBD_ADDR] = b | 0x80;
-                self.key_latch = None;
+        // Keyboard register sync, interleaved with execution
+        // the way hardware behaves: whenever the register's
+        // strobe is clear and the host key queue holds a key,
+        // deposit the oldest key (bit 7 set) where the
+        // machine's software polls. The deposit is re-checked
+        // between short execution slices, so it never depends
+        // on the host's call granularity — a burst typed in
+        // one host frame still arrives key by key (EE 1868).
+        let mut remaining = cycles;
+        while remaining > 0 {
+            if self.ram[KBD_ADDR] & 0x80 == 0 {
+                if let Some(b) = self.key_queue.pop_front() {
+                    self.ram[KBD_ADDR] = b | 0x80;
+                }
             }
+            let slice = remaining.min(256);
+            let consumed = self.cpu.run(&mut self.ram, slice);
+            if consumed == 0 {
+                break;
+            }
+            self.cycles += consumed;
+            remaining -= consumed.min(remaining);
         }
-        let consumed = self.cpu.run(&mut self.ram, cycles);
-        self.cycles += consumed;
     }
 
     pub fn cycles(&self) -> u64 {
@@ -188,11 +221,11 @@ impl Machine {
     }
 
     pub fn key_input(&mut self, byte: u8) {
-        self.key_latch = Some(byte);
+        self.key_queue.push_back(byte);
     }
 
     pub fn take_key(&mut self) -> Option<u8> {
-        self.key_latch.take()
+        self.key_queue.pop_front()
     }
 
     pub fn ram(&self) -> &[u8] {

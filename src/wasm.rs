@@ -102,6 +102,28 @@ pub extern "C" fn ultima_fb_len() -> usize {
     SCREEN_W * SCREEN_H
 }
 
+/// Pointer to machine `idx`'s text shadow in linear memory
+/// (40x24 = 960 bytes, one ASCII byte per cell): the
+/// machine's screen as text, for hosts that read.
+#[no_mangle]
+pub extern "C" fn ultima_shadow_ptr(idx: usize) -> *const u8 {
+    BOX.with(|b| {
+        let b = b.borrow();
+        match b.as_ref() {
+            Some(bux) if idx < bux.machines.len() => {
+                bux.machines[idx].ram()[0xD400..].as_ptr()
+            }
+            _ => std::ptr::null(),
+        }
+    })
+}
+
+/// Text shadow length in bytes (40 columns x 24 rows).
+#[no_mangle]
+pub extern "C" fn ultima_shadow_len() -> usize {
+    40 * 24
+}
+
 /// Send one key byte to the KVM-focused machine.
 #[no_mangle]
 pub extern "C" fn ultima_key(byte: u8) {

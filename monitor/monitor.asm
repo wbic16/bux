@@ -58,6 +58,11 @@ LPV     = $34
 RESET:  LDX #$FF
         TXS
         CLD
+        LDA #$00
+        STA KBD           ; no phantom keys: the register must
+                          ; read "no key waiting" before the
+                          ; first poll, whatever byte the host
+                          ; RAM powered up with (EE 1868)
         JSR CLEAR
         LDA #$00
         STA CURROW
