@@ -294,19 +294,22 @@ fn main() {
     let slices = nlh.head_index(fh);
     let jbytes = nlh.journal_bytes(fh);
     let states = nlh.stored_bytes();
-    let cpus = slices as usize * 20;
+    let cpus = nlh.snapshot_bytes(fh);
+    let jenc = nlh.journal_encoded_bytes(fh);
     println!("Idle sim-hour measured in full ({:.1} s wall), {} slices:", hour_wall, slices);
     println!("| component | bytes |");
     println!("|---|---|");
-    println!("| delta journal (wire) | {} |", jbytes);
+    println!("| delta journal (plain wire) | {} |", jbytes);
+    println!("| delta journal (Delta Scroll encoded) | {} |", jenc);
     println!("| distinct states ({} checkpoints + genesis, deduplicated) | {} |", nlh.distinct_states(), states);
-    println!("| CPU snapshots (20 B/slice) | {} |", cpus);
-    println!("| **total per machine-hour (idle)** | **{}** |", jbytes + states + cpus);
-    let inter_journal_hour = (inter.events * EVENT_WIRE_BYTES) as f64 * HOUR_CYCLES as f64 / inter.cycles as f64;
-    let inter_cpu_hour = (HOUR_CYCLES / 1024) as usize * 20;
+    println!("| CPU snapshots (Delta Scroll log) | {} |", cpus);
+    println!("| **total per machine-hour (idle, encoded)** | **{}** |", jenc + states + cpus);
+    println!("| total per machine-hour (idle, plain snapshots) | {} |", jbytes + states + slices as usize * 20);
+    let inter_journal_hour = nl2.journal_encoded_bytes(f2) as f64 * HOUR_CYCLES as f64 / inter.cycles as f64;
+    let inter_cpu_hour = nl2.snapshot_bytes(f2) as f64 * HOUR_CYCLES as f64 / inter.cycles as f64;
     println!(
-        "| total per machine-hour (interactive, journal + CPU scaled linearly; states as measured, unscaled) | {} |",
-        inter_journal_hour as usize + inter_cpu_hour + nl2.stored_bytes()
+        "| total per machine-hour (interactive, encoded journal + snapshots scaled linearly; states as measured, unscaled) | {} |",
+        inter_journal_hour as usize + inter_cpu_hour as usize + nl2.stored_bytes()
     );
     println!(
         "\nReference points: a snapshot-per-slice design would store {} bytes for the same hour (65,536 B x slices). The founding worst-case ceiling from MODELS.md is 5 B/cycle = {} bytes of journal per machine-hour.",

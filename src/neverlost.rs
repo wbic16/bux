@@ -46,6 +46,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use crate::delta::{encode_journal, SnapshotLog};
 use crate::machine::Machine;
 
 /// The quantum of recorded time: one journal slice.
@@ -109,10 +110,18 @@ impl StateStore {
 
 struct ForkRec {
     genesis: Rc<[u8]>,
-    /// CPU snapshot per slice index (0 = genesis).
-    cpus: Vec<Vec<u8>>,
+    /// CPU snapshots per slice index (0 = genesis),
+    /// held in Delta Scroll's delta-encoded log.
+    cpus: SnapshotLog,
     /// Machine cycle per slice index (0 = genesis).
     slice_cycles: Vec<u64>,
+    /// The CPU's own cycle counter minus the machine
+    /// counter, captured at genesis. The two advance in
+    /// lockstep after core install (the offset is the
+    /// reset cost), so any slice's CPU counter is
+    /// slice_cycles[i] + this. A core reinstall mid-fork
+    /// would change it — a reboot begins a new fork.
+    cpu_cycle_offset: i64,
     journal: Vec<Event>,
     /// (slice index, interned RAM) acceleration points.
     checkpoints: Vec<(u64, Rc<[u8]>)>,
@@ -150,9 +159,16 @@ impl Neverlost {
     /// meaningful.
     pub fn begin(&mut self, m: &Machine) -> ForkId {
         let genesis = self.store.intern(m.ram());
+        let snap = m.cpu_snapshot();
+        let cpu_cycles = if snap.len() == 20 {
+            u64::from_le_bytes(snap[7..15].try_into().unwrap())
+        } else {
+            m.cycles()
+        };
         self.forks.push(ForkRec {
             genesis,
-            cpus: vec![m.cpu_snapshot()],
+            cpu_cycle_offset: cpu_cycles as i64 - m.cycles() as i64,
+            cpus: SnapshotLog::new(&snap),
             slice_cycles: vec![m.cycles()],
             journal: Vec::new(),
             checkpoints: Vec::new(),
@@ -193,7 +209,7 @@ impl Neverlost {
                         }
                     }
                 }
-                fork.cpus.push(m.cpu_snapshot());
+                fork.cpus.push(&m.cpu_snapshot());
                 fork.slice_cycles.push(cyc);
                 checkpoint_due = idx % CHECKPOINT_EVERY == 0;
             }
@@ -213,10 +229,12 @@ impl Neverlost {
     pub fn fork_at(&mut self, f: ForkId, index: u64) -> ForkId {
         let (ram, cpu) = self.state_at(f, index);
         let base_cycle = self.forks[f].slice_cycles[index as usize];
+        let offset = self.forks[f].cpu_cycle_offset;
         let genesis = self.store.intern(&ram);
         self.forks.push(ForkRec {
             genesis,
-            cpus: vec![cpu],
+            cpu_cycle_offset: offset,
+            cpus: SnapshotLog::new(&cpu),
             slice_cycles: vec![base_cycle],
             journal: Vec::new(),
             checkpoints: Vec::new(),
@@ -245,7 +263,8 @@ impl Neverlost {
                 ram[e.addr as usize] = e.new;
             }
         }
-        (ram, fork.cpus[index as usize].clone())
+        let cpu_cycle = (fork.slice_cycles[index as usize] as i64 + fork.cpu_cycle_offset) as u64;
+        (ram, fork.cpus.get(index, cpu_cycle))
     }
 
     /// The jump: restore a recorded index into a machine —
@@ -281,6 +300,23 @@ impl Neverlost {
     /// full 64 KB RAM).
     pub fn stored_bytes(&self) -> usize {
         self.store.distinct() * 65_536
+    }
+
+    /// Bytes the fork's CPU snapshots occupy in Delta
+    /// Scroll's encoded log.
+    pub fn snapshot_bytes(&self, f: ForkId) -> usize {
+        self.forks[f].cpus.bytes()
+    }
+
+    /// The fork's journal in Delta Scroll's encoded form.
+    pub fn journal_encoded(&self, f: ForkId) -> Vec<u8> {
+        encode_journal(&self.forks[f].journal)
+    }
+
+    /// Its size in bytes (vs journal_bytes, the plain
+    /// wire form).
+    pub fn journal_encoded_bytes(&self, f: ForkId) -> usize {
+        self.journal_encoded(f).len()
     }
 }
 
