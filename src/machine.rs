@@ -100,6 +100,10 @@ pub struct Machine {
     ram: Vec<u8>,
     cpu: Box<dyn Cpu>,
     pub drive: Drive,
+    /// The S1977 SSD (8 MB @ 256 KB/s); persists across
+    /// reboots, like any disk.
+    pub ssd: crate::ssd::Ssd,
+    ssd_xfer: Option<crate::ssd::Xfer>,
     cycles: u64,
     key_queue: std::collections::VecDeque<u8>,
     /// Joystick axes for this machine's player, -1.0..=1.0.
@@ -133,6 +137,8 @@ impl Machine {
             ram,
             cpu: Box::new(NopCpu { pc: 0 }),
             drive: Drive::blank(&format!("BUX{}", id)),
+            ssd: crate::ssd::Ssd::blank(),
+            ssd_xfer: None,
             cycles: 0,
             key_queue: std::collections::VecDeque::new(),
             joystick: (0.0, 0.0),
@@ -178,6 +184,10 @@ impl Machine {
         self.install_cpu6502();
         self.cycles = 0;
         self.key_queue.clear();
+        // A reboot cancels any in-flight SSD transfer (the
+        // command register was just zeroed with the
+        // workspace); the drive image itself persists.
+        self.ssd_xfer = None;
     }
 
     pub fn cpu_name(&self) -> &'static str {
@@ -195,12 +205,13 @@ impl Machine {
         // one host frame still arrives key by key (EE 1868).
         let mut remaining = cycles;
         while remaining > 0 {
+            let slice = remaining.min(256);
+            self.ssd_sync(slice);
             if self.ram[KBD_ADDR] & 0x80 == 0 {
                 if let Some(b) = self.key_queue.pop_front() {
                     self.ram[KBD_ADDR] = b | 0x80;
                 }
             }
-            let slice = remaining.min(256);
             let consumed = self.cpu.run(&mut self.ram, slice);
             if consumed == 0 {
                 break;
@@ -212,6 +223,47 @@ impl Machine {
 
     pub fn cycles(&self) -> u64 {
         self.cycles
+    }
+
+    /// Advance the SSD by up to `cycle_budget` bytes (the
+    /// device moves one byte per machine cycle — 256 KB/s
+    /// at the founding clock). Starts a transfer when the
+    /// command register holds READ/WRITE and none is in
+    /// flight; clears the register when the sector lands.
+    fn ssd_sync(&mut self, cycle_budget: u64) {
+        use crate::ssd::*;
+        if self.ssd_xfer.is_none() {
+            let cmd = self.ram[SSD_CMD_ADDR];
+            if cmd == SSD_CMD_READ || cmd == SSD_CMD_WRITE {
+                let addr = (self.ram[SSD_ADDR_LO] as usize)
+                    | (self.ram[SSD_ADDR_MID] as usize) << 8
+                    | (self.ram[SSD_ADDR_HI] as usize) << 16;
+                self.ssd_xfer = Some(Xfer {
+                    addr: addr & !(SECTOR - 1),
+                    write: cmd == SSD_CMD_WRITE,
+                    moved: 0,
+                });
+            }
+        }
+        if let Some(mut x) = self.ssd_xfer.take() {
+            let room = SSD_BYTES.saturating_sub(x.addr + x.moved);
+            let n = (cycle_budget as usize).min(SECTOR - x.moved).min(room);
+            if n > 0 {
+                if x.write {
+                    self.ssd.image[x.addr + x.moved..x.addr + x.moved + n]
+                        .copy_from_slice(&self.ram[SSD_BUF + x.moved..SSD_BUF + x.moved + n]);
+                } else {
+                    self.ram[SSD_BUF + x.moved..SSD_BUF + x.moved + n]
+                        .copy_from_slice(&self.ssd.image[x.addr + x.moved..x.addr + x.moved + n]);
+                }
+                x.moved += n;
+            }
+            if x.moved >= SECTOR || x.addr + x.moved >= SSD_BYTES {
+                self.ram[SSD_CMD_ADDR] = 0;
+            } else {
+                self.ssd_xfer = Some(x);
+            }
+        }
     }
 
     /// The framebuffer: a window into RAM at FB_ADDR. What
@@ -236,6 +288,49 @@ impl Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[test]
+    fn ssd_capacity_is_8mb() {
+        assert_eq!(crate::ssd::SSD_BYTES, 8_388_608);
+        assert_eq!(crate::ssd::Ssd::blank().image.len(), 8_388_608);
+    }
+
+    // The S1977 SSD contract: a 512-byte sector round-trips
+    // through the buffer, and the rate is real — at 1 byte
+    // per cycle the command register is still busy after
+    // 256 cycles and clears at 512.
+    #[test]
+    fn ssd_sector_roundtrip_at_rate() {
+        use crate::ssd::*;
+        let mut m = Machine::new(0);
+        for i in 0..SECTOR {
+            m.ram[SSD_BUF + i] = (i % 251) as u8;
+        }
+        m.ram[SSD_ADDR_LO] = 0;
+        m.ram[SSD_ADDR_MID] = 0;
+        m.ram[SSD_ADDR_HI] = 0;
+        m.ram[SSD_CMD_ADDR] = SSD_CMD_WRITE;
+        m.run_cycles(256);
+        assert_ne!(
+            m.ram[SSD_CMD_ADDR], 0,
+            "a sector cannot land in 256 cycles at 1 B/cycle"
+        );
+        m.run_cycles(256);
+        assert_eq!(m.ram[SSD_CMD_ADDR], 0, "write completes at 512 cycles");
+        assert_eq!(m.ssd.image[0], 0);
+        assert_eq!(m.ssd.image[250], 250);
+        assert_eq!(m.ssd.image[251], 0);
+        for i in 0..SECTOR {
+            m.ram[SSD_BUF + i] = 0;
+        }
+        m.ram[SSD_CMD_ADDR] = SSD_CMD_READ;
+        m.run_cycles(512);
+        assert_eq!(m.ram[SSD_CMD_ADDR], 0, "read completes at 512 cycles");
+        for i in 0..SECTOR {
+            assert_eq!(m.ram[SSD_BUF + i], (i % 251) as u8, "byte {i}");
+        }
+    }
 
     #[test]
     fn floppy_is_1_2_mb() {

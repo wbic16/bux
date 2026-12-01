@@ -16,6 +16,11 @@
 ;   $D880-$DFEF  free RAM for user programs
 ;   $DFF0        keyboard register: bit 7 set = key waiting,
 ;                low 7 bits = ASCII; monitor stores 0 to clear
+;   $DFF8-$DFFA  SSD sector byte address (24-bit, 512-aligned)
+;   $DFFB        SSD command: 1 = read sector, 2 = write the
+;                buffer; host clears to 0 when the transfer
+;                completes (a sector takes 512 cycles)
+;   $DC00-$DDFF  SSD sector buffer (from the free area)
 ;   $E000-$FFF9  this ROM (loaded as the boot image)
 ;   $FFFA-$FFFF  NMI / RESET / IRQ vectors
 ;
