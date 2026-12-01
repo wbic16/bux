@@ -21,6 +21,12 @@
 ;                buffer; host clears to 0 when the transfer
 ;                completes (a sector takes 512 cycles)
 ;   $DC00-$DDFF  SSD sector buffer (from the free area)
+;   $DFFC        Aperture link receive register (KBD-style:
+;                bit 7 set = byte waiting; one byte per
+;                2,048 cycles — 128 B/s at the founding clock)
+;   $DFFD        Aperture transmit data byte
+;   $DFFE        Aperture transmit control: store 1 to send
+;                the data byte; host clears when queued
 ;   $E000-$FFF9  this ROM (loaded as the boot image)
 ;   $FFFA-$FFFF  NMI / RESET / IRQ vectors
 ;

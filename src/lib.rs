@@ -20,6 +20,7 @@ pub mod frame_selector;
 pub mod machine;
 pub mod monitor;
 pub mod mux;
+pub mod net;
 pub mod ssd;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;

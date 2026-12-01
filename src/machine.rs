@@ -104,6 +104,14 @@ pub struct Machine {
     /// reboots, like any disk.
     pub ssd: crate::ssd::Ssd,
     ssd_xfer: Option<crate::ssd::Xfer>,
+    /// Aperture link queues (see crate::net): bytes that
+    /// arrived from the wire, bytes armed and crossing,
+    /// bytes that have fully crossed to the far end.
+    net_inbox: std::collections::VecDeque<u8>,
+    net_txq: std::collections::VecDeque<u8>,
+    net_outbox: std::collections::VecDeque<u8>,
+    net_next_rx: u64,
+    net_next_tx: u64,
     cycles: u64,
     key_queue: std::collections::VecDeque<u8>,
     /// Joystick axes for this machine's player, -1.0..=1.0.
@@ -139,6 +147,11 @@ impl Machine {
             drive: Drive::blank(&format!("BUX{}", id)),
             ssd: crate::ssd::Ssd::blank(),
             ssd_xfer: None,
+            net_inbox: std::collections::VecDeque::new(),
+            net_txq: std::collections::VecDeque::new(),
+            net_outbox: std::collections::VecDeque::new(),
+            net_next_rx: 0,
+            net_next_tx: 0,
             cycles: 0,
             key_queue: std::collections::VecDeque::new(),
             joystick: (0.0, 0.0),
@@ -188,6 +201,13 @@ impl Machine {
         // command register was just zeroed with the
         // workspace); the drive image itself persists.
         self.ssd_xfer = None;
+        // The link resets with the machine: queues drain,
+        // spacing timers restart.
+        self.net_inbox.clear();
+        self.net_txq.clear();
+        self.net_outbox.clear();
+        self.net_next_rx = 0;
+        self.net_next_tx = 0;
     }
 
     pub fn cpu_name(&self) -> &'static str {
@@ -207,6 +227,7 @@ impl Machine {
         while remaining > 0 {
             let slice = remaining.min(256);
             self.ssd_sync(slice);
+            self.net_sync();
             if self.ram[KBD_ADDR] & 0x80 == 0 {
                 if let Some(b) = self.key_queue.pop_front() {
                     self.ram[KBD_ADDR] = b | 0x80;
@@ -223,6 +244,44 @@ impl Machine {
 
     pub fn cycles(&self) -> u64 {
         self.cycles
+    }
+
+    /// A byte arrives from the wire (the host/lab side of
+    /// the Aperture link). It becomes visible to the
+    /// machine at the link rate, via NET_RX.
+    pub fn net_input(&mut self, byte: u8) {
+        self.net_inbox.push_back(byte);
+    }
+
+    /// Collect a byte that has fully crossed the link to
+    /// the far end, if one has.
+    pub fn take_output(&mut self) -> Option<u8> {
+        self.net_outbox.pop_front()
+    }
+
+    /// Aperture link sync, run between execution slices:
+    /// collect an armed transmit, drain the crossing queue
+    /// at one byte per 2,048 cycles, and deposit the next
+    /// arrived byte into NET_RX at the same rate.
+    fn net_sync(&mut self) {
+        use crate::net::*;
+        if self.ram[NET_TX_CTRL] != 0 {
+            let b = self.ram[NET_TX_DATA];
+            self.net_txq.push_back(b);
+            self.ram[NET_TX_CTRL] = 0;
+        }
+        if self.cycles >= self.net_next_tx {
+            if let Some(b) = self.net_txq.pop_front() {
+                self.net_outbox.push_back(b);
+                self.net_next_tx = self.cycles + NET_CYCLES_PER_BYTE;
+            }
+        }
+        if self.ram[NET_RX_ADDR] & 0x80 == 0 && self.cycles >= self.net_next_rx {
+            if let Some(b) = self.net_inbox.pop_front() {
+                self.ram[NET_RX_ADDR] = b | 0x80;
+                self.net_next_rx = self.cycles + NET_CYCLES_PER_BYTE;
+            }
+        }
     }
 
     /// Advance the SSD by up to `cycle_budget` bytes (the
@@ -290,6 +349,46 @@ mod tests {
     use super::*;
 
     #[test]
+    // The Aperture link contract, transmit side: three
+    // bytes armed back-to-back cross one per 2,048 cycles,
+    // in order — never faster, however the host chunks runs.
+    #[test]
+    fn net_tx_crosses_at_link_rate() {
+        use crate::net::*;
+        let mut m = Machine::new(0);
+        for &b in b"ABC" {
+            m.ram[NET_TX_DATA] = b;
+            m.ram[NET_TX_CTRL] = 1;
+            m.run_cycles(256);
+            assert_eq!(m.ram[NET_TX_CTRL], 0, "host collects the armed byte");
+        }
+        assert_eq!(m.take_output(), Some(b'A'), "first byte crosses at once");
+        assert_eq!(m.take_output(), None, "second byte still on the wire");
+        m.run_cycles(2048);
+        assert_eq!(m.take_output(), Some(b'B'));
+        assert_eq!(m.take_output(), None);
+        m.run_cycles(2048);
+        assert_eq!(m.take_output(), Some(b'C'));
+        assert_eq!(m.take_output(), None);
+    }
+
+    // Receive side: arrived bytes surface in NET_RX one
+    // per 2,048 cycles, strobe set, in order.
+    #[test]
+    fn net_rx_arrives_at_link_rate() {
+        use crate::net::*;
+        let mut m = Machine::new(0);
+        m.net_input(b'x');
+        m.net_input(b'y');
+        m.run_cycles(256);
+        assert_eq!(m.ram[NET_RX_ADDR], b'x' | 0x80, "first byte deposited");
+        m.ram[NET_RX_ADDR] = 0; // software clears the strobe
+        m.run_cycles(1024);
+        assert_eq!(m.ram[NET_RX_ADDR], 0, "second byte cannot arrive early");
+        m.run_cycles(1024);
+        assert_eq!(m.ram[NET_RX_ADDR], b'y' | 0x80, "second byte at rate");
+    }
+
     #[test]
     fn ssd_capacity_is_8mb() {
         assert_eq!(crate::ssd::SSD_BYTES, 8_388_608);
