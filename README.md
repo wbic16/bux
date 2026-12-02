@@ -112,3 +112,36 @@ the EE 1868 phantom-key regressions. The workstation
 that renders this machine lives in wbic16/time-computer.
 
 Copyright (c) Phext, Inc.
+
+## Boot Disk
+
+Every machine boots from disk as well as from its ROM
+image. The floppy drive takes a 1.2 MB image (the
+era-authentic container — shorter images zero-pad,
+longer ones are rejected) and exposes it to software
+through registers mirroring the SSDs:
+
+## Boot Disk
+
+Every machine boots from disk as well as from its ROM
+image. The floppy drive takes a 1.2 MB image (the
+era-authentic container — shorter images zero-pad,
+longer ones are rejected) and exposes it to software
+through registers mirroring the SSD's:
+
+- $DFE0-$DFE2: sector byte address (24-bit, 512-aligned)
+- $DFE3: command — 1 = read sector into the buffer,
+  2 = write the buffer; the host clears it to 0 when
+  the transfer completes (25,000 B/s at any clock)
+- $D900-$DAFF: the 512-byte sector buffer
+
+The Bux disk-boot standard: sector 0 is the boot
+sector. Booting copies it to $0800, points the reset
+vector at $0800, and cold-resets — the boot sector
+runs with the boot ROM still resident above it and
+pulls the rest of the disk through the registers.
+`assets/demo-disk.img` is a bootable demo (assemble
+its source, monitor/boot.asm, with
+tools/build_demo_disk.py): it paints the framebuffer,
+banners the text shadow, and reads sector 1 through
+the registers to prove the path.

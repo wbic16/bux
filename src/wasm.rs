@@ -36,6 +36,7 @@ thread_local! {
     static BOX: RefCell<Option<Bux>> = RefCell::new(None);
     static BOOTS: RefCell<Vec<BootImage>> = RefCell::new(Vec::new());
     static STAGE: RefCell<Vec<u8>> = RefCell::new(Vec::new());
+    static DSTAGE: RefCell<Vec<u8>> = RefCell::new(Vec::new());
 }
 
 fn reboot_machine(idx: usize) {
@@ -201,4 +202,51 @@ pub extern "C" fn ultima_rom_restore(idx: usize) {
         }
     });
     reboot_machine(idx);
+}
+
+/// Reserve the disk staging buffer for `len` bytes and
+/// return its pointer; the page writes the picked disk
+/// image's bytes there, then calls `ultima_disk_commit`.
+#[no_mangle]
+pub extern "C" fn ultima_disk_stage_ptr(len: usize) -> *mut u8 {
+    DSTAGE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.clear();
+        s.resize(len, 0);
+        s.as_mut_ptr()
+    })
+}
+
+/// Insert the staged bytes as machine `idx`'s floppy
+/// image. Returns 0 on success, 1 when the image is
+/// empty or over the 1.2 MB container limit.
+#[no_mangle]
+pub extern "C" fn ultima_disk_commit(idx: usize) -> u32 {
+    let bytes = DSTAGE.with(|s| s.borrow().clone());
+    let mut ok = 1;
+    BOX.with(|b| {
+        if let Some(bux) = b.borrow_mut().as_mut() {
+            if idx < bux.machines.len() && bux.machines[idx].insert_disk(&bytes) {
+                ok = 0;
+            }
+        }
+    });
+    ok
+}
+
+/// Boot machine `idx` from its inserted disk (the Bux
+/// disk-boot standard: sector 0 to $0800, reset vector
+/// redirected, cold reset). Returns 0 on success, 1
+/// when the inserted image is blank.
+#[no_mangle]
+pub extern "C" fn ultima_boot_disk(idx: usize) -> u32 {
+    let mut ok = 1;
+    BOX.with(|b| {
+        if let Some(bux) = b.borrow_mut().as_mut() {
+            if idx < bux.machines.len() && bux.machines[idx].boot_disk() {
+                ok = 0;
+            }
+        }
+    });
+    ok
 }

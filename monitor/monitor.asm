@@ -21,6 +21,11 @@
 ;                buffer; host clears to 0 when the transfer
 ;                completes (a sector takes 512 cycles)
 ;   $DC00-$DDFF  SSD sector buffer (from the free area)
+;   $DFE0-$DFE2  floppy sector byte address (24-bit, 512-aligned)
+;   $DFE3        floppy command: 1 = read sector, 2 = write the
+;                buffer; host clears to 0 when the transfer
+;                completes (25,000 B/s at any clock)
+;   $D900-$DAFF  floppy sector buffer (from the free area)
 ;   $DFFC        Aperture link receive register (KBD-style:
 ;                bit 7 set = byte waiting; one byte per
 ;                2,048 cycles — 128 B/s at the founding clock)

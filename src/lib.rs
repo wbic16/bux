@@ -21,6 +21,7 @@ pub mod machine;
 pub mod monitor;
 pub mod mux;
 pub mod net;
+pub mod floppy;
 pub mod aux;
 pub mod delta;
 pub mod neverlost;

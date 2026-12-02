@@ -130,6 +130,7 @@ pub struct Machine {
     /// reboots, like any disk.
     pub ssd: crate::ssd::Ssd,
     ssd_xfer: Option<crate::ssd::Xfer>,
+    flp_xfer: Option<crate::floppy::FXfer>,
     /// Aperture link queues (see crate::net): bytes that
     /// arrived from the wire, bytes armed and crossing,
     /// bytes that have fully crossed to the far end.
@@ -183,6 +184,7 @@ impl Machine {
             drive: Drive::blank(&format!("BUX{}", id)),
             ssd: crate::ssd::Ssd::blank(),
             ssd_xfer: None,
+            flp_xfer: None,
             net_inbox: std::collections::VecDeque::new(),
             net_txq: std::collections::VecDeque::new(),
             net_outbox: std::collections::VecDeque::new(),
@@ -297,6 +299,7 @@ impl Machine {
         // command register was just zeroed with the
         // workspace); the drive image itself persists.
         self.ssd_xfer = None;
+        self.flp_xfer = None;
         // The link resets with the machine: queues drain,
         // spacing timers restart.
         self.net_inbox.clear();
@@ -326,6 +329,7 @@ impl Machine {
         while remaining > 0 {
             let slice = remaining.min(256);
             self.ssd_sync(slice);
+            self.flp_sync(slice);
             self.net_sync();
             self.aux_sync();
             if self.ram[KBD_ADDR] & 0x80 == 0 {
@@ -439,6 +443,95 @@ impl Machine {
             aux[dst..dst + n].copy_from_slice(&main[src..src + n]);
         } else {
             main[dst..dst + n].copy_from_slice(&aux[src..src + n]);
+        }
+    }
+
+    /// Insert a floppy image into the drive. The image
+    /// must be 1..=1,228,800 bytes (the era-authentic
+    /// container); shorter images are zero-padded to the
+    /// full 1.2 MB, as a partially-written disk reads.
+    /// Returns false, changing nothing, on rejection.
+    pub fn insert_disk(&mut self, image: &[u8]) -> bool {
+        if image.is_empty() || image.len() > crate::floppy::FLOPPY_BYTES {
+            return false;
+        }
+        let mut img = vec![0u8; crate::floppy::FLOPPY_BYTES];
+        img[..image.len()].copy_from_slice(image);
+        self.drive.image = img;
+        self.flp_xfer = None;
+        true
+    }
+
+    /// Boot from the inserted disk, per the Bux disk-boot
+    /// standard (see crate::floppy): sector 0 is copied to
+    /// $0800, the reset vector is pointed at $0800, and
+    /// the machine cold-resets into it. The boot image
+    /// stays resident above; the drive image persists.
+    /// Returns false, changing nothing, when the inserted
+    /// image is blank (all zeros — nothing to boot).
+    pub fn boot_disk(&mut self) -> bool {
+        use crate::floppy::{BOOT_ADDR, SECTOR};
+        if self.drive.image.iter().all(|&b| b == 0) {
+            return false;
+        }
+        zero_workspace(&mut self.ram);
+        let sector: Vec<u8> = self.drive.image[..SECTOR].to_vec();
+        self.load(BOOT_ADDR as u16, &sector);
+        self.ram[0xFFFC] = (BOOT_ADDR & 0xFF) as u8;
+        self.ram[0xFFFD] = (BOOT_ADDR >> 8) as u8;
+        self.install_cpu6502();
+        self.cycles = 0;
+        self.key_queue.clear();
+        self.ssd_xfer = None;
+        self.flp_xfer = None;
+        self.net_inbox.clear();
+        self.net_txq.clear();
+        self.net_outbox.clear();
+        self.net_next_rx = 0;
+        self.net_next_tx = 0;
+        self.net_rx_rem = 0;
+        self.net_tx_rem = 0;
+        self.dirty_host = [u64::MAX; 8];
+        true
+    }
+
+    fn flp_sync(&mut self, cycle_budget: u64) {
+        use crate::floppy::*;
+        if self.flp_xfer.is_none() {
+            let cmd = self.ram[FLP_CMD_ADDR];
+            if cmd == FLP_CMD_READ || cmd == FLP_CMD_WRITE {
+                let addr = (self.ram[FLP_ADDR_LO] as usize)
+                    | (self.ram[FLP_ADDR_MID] as usize) << 8
+                    | (self.ram[FLP_ADDR_HI] as usize) << 16;
+                self.flp_xfer = Some(FXfer {
+                    addr: addr & !(SECTOR - 1),
+                    write: cmd == FLP_CMD_WRITE,
+                    moved: 0,
+                    frac: 0,
+                });
+            }
+        }
+        if let Some(mut x) = self.flp_xfer.take() {
+            let room = FLOPPY_BYTES.saturating_sub(x.addr + x.moved);
+            let credit = cycle_budget * FLP_BYTES_PER_SEC + x.frac;
+            let adv = credit / crate::CPU_HZ;
+            x.frac = credit % crate::CPU_HZ;
+            let n = (adv as usize).min(SECTOR - x.moved).min(room);
+            if n > 0 {
+                if x.write {
+                    self.drive.image[x.addr + x.moved..x.addr + x.moved + n]
+                        .copy_from_slice(&self.ram[FLP_BUF + x.moved..FLP_BUF + x.moved + n]);
+                } else {
+                    self.ram[FLP_BUF + x.moved..FLP_BUF + x.moved + n]
+                        .copy_from_slice(&self.drive.image[x.addr + x.moved..x.addr + x.moved + n]);
+                }
+                x.moved += n;
+            }
+            if x.moved >= SECTOR || x.addr + x.moved >= FLOPPY_BYTES {
+                self.ram[FLP_CMD_ADDR] = 0;
+            } else {
+                self.flp_xfer = Some(x);
+            }
         }
     }
 
@@ -605,5 +698,67 @@ mod tests {
     #[test]
     fn ram_is_64k() {
         assert_eq!(Machine::new(1).ram().len(), 64 * 1024 + crate::AUX_PER_MACHINE);
+    }
+}
+
+#[cfg(test)]
+mod floppy_tests {
+    use super::*;
+    use crate::floppy::*;
+    use crate::floppy::FLOPPY_BYTES;
+
+    #[test]
+    fn floppy_sector_roundtrip_at_rate() {
+        let mut m = Machine::new(0);
+        // Distinctive bytes in the buffer, address 512
+        // (sector 1), write, then read back elsewhere.
+        for i in 0..SECTOR {
+            m.ram[FLP_BUF + i] = (i as u8) ^ 0x5A;
+        }
+        m.ram[FLP_ADDR_LO] = 0x00;
+        m.ram[FLP_ADDR_MID] = 0x02;
+        m.ram[FLP_ADDR_HI] = 0x00;
+        m.ram[FLP_CMD_ADDR] = FLP_CMD_WRITE;
+        m.run_cycles(30_000);
+        assert_eq!(m.ram[FLP_CMD_ADDR], 0, "write completes at the device rate");
+        assert_eq!(m.drive.image[512 + 7], 7u8 ^ 0x5A);
+        for i in 0..SECTOR {
+            m.ram[FLP_BUF + i] = 0;
+        }
+        m.ram[FLP_CMD_ADDR] = FLP_CMD_READ;
+        m.run_cycles(30_000);
+        assert_eq!(m.ram[FLP_CMD_ADDR], 0, "read completes at the device rate");
+        assert_eq!(m.ram[FLP_BUF + 7], 7u8 ^ 0x5A);
+        assert_eq!(m.ram[FLP_BUF + 511], (511u16 as u8) ^ 0x5A);
+    }
+
+    #[test]
+    fn insert_disk_enforces_the_container_limit() {
+        let mut m = Machine::new(0);
+        assert!(!m.insert_disk(&[]));
+        assert!(!m.insert_disk(&vec![1u8; FLOPPY_BYTES + 1]));
+        assert!(m.insert_disk(&vec![1u8; 512]));
+        assert_eq!(m.drive.image.len(), FLOPPY_BYTES);
+        assert_eq!(m.drive.image[0], 1);
+        assert_eq!(m.drive.image[512], 0, "short images zero-pad");
+    }
+
+    #[test]
+    fn boot_disk_runs_sector_zero() {
+        let mut m = Machine::new(0);
+        // LDA #$42; STA $D400; JMP $0805 (spin). The text
+        // shadow's first cell becomes 'B' — sector 0 ran.
+        let mut img = vec![0u8; FLOPPY_BYTES];
+        img[..8].copy_from_slice(&[0xA9, 0x42, 0x8D, 0x00, 0xD4, 0x4C, 0x05, 0x08]);
+        assert!(m.insert_disk(&img));
+        assert!(m.boot_disk());
+        m.run_cycles(10_000);
+        assert_eq!(m.ram[0xD400], 0x42, "the boot sector executed");
+    }
+
+    #[test]
+    fn boot_disk_refuses_a_blank_image() {
+        let mut m = Machine::new(0);
+        assert!(!m.boot_disk(), "a blank disk has nothing to boot");
     }
 }
