@@ -179,3 +179,21 @@ and pulls sector 1 in through READSECT. The native
 suite carries the end-to-end test
 (`real_image_boots_and_reads_sector_one`). The drive
 is read-only in this version; writes are later work.
+
+## Hot-Plug SSD
+
+The SSD is a boot device too. `insert_ssd` hot-plugs
+an image into the drive (the machine keeps running;
+the SSD persists across reboots), and `boot_ssd` runs
+the Bux disk-boot standard sourced from the SSD:
+sector 0 to $0800, reset vector redirected, cold
+reset — with follow-up sectors pulled through the SSD
+registers at this model year's 614,400 B/s instead of
+the floppy's 25,000 B/s. `assets/demo-ssd.img`
+(monitor/ssdboot.asm, built by
+tools/build_demo_ssd.py) is the proof image: it
+banners the text shadow and reads sector 1 through
+the SSD registers. In the Ultima workstation
+(wbic16/time-computer) every machine renders both
+drives — a Disk II floppy slot and an SSD caddy — and
+the software library on the left drags onto either.
