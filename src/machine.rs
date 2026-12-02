@@ -992,6 +992,27 @@ mod floppy_tests {
     }
 
     #[test]
+    fn rom_banner_states_the_model_year() {
+        // The shipped ROM asset must be the assembled
+        // current source: at the S1982 landing the
+        // rebuilt monitor.bin never got committed, and
+        // every box since booted a banner claiming the
+        // S1981 spec (128K / 500000 Hz) while running
+        // 1 MHz / 64K. No gate read the banner line.
+        let bin = std::fs::read("assets/monitor.bin").expect("monitor asset");
+        let want = format!(
+            "{}K RAM - {} HZ",
+            crate::RAM_PER_MACHINE / 1024,
+            crate::CPU_HZ
+        );
+        assert!(
+            bin.windows(want.len()).any(|w| w == want.as_bytes()),
+            "assets/monitor.bin does not carry the banner {:?} — rebuild it from monitor/monitor.asm",
+            want
+        );
+    }
+
+    #[test]
     fn boot_ssd_refuses_a_blank_image() {
         let mut m = Machine::new(0);
         assert!(!m.boot_ssd(), "a blank SSD has nothing to boot");
