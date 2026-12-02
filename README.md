@@ -119,14 +119,6 @@ Every machine boots from disk as well as from its ROM
 image. The floppy drive takes a 1.2 MB image (the
 era-authentic container — shorter images zero-pad,
 longer ones are rejected) and exposes it to software
-through registers mirroring the SSDs:
-
-## Boot Disk
-
-Every machine boots from disk as well as from its ROM
-image. The floppy drive takes a 1.2 MB image (the
-era-authentic container — shorter images zero-pad,
-longer ones are rejected) and exposes it to software
 through registers mirroring the SSD's:
 
 - $DFE0-$DFE2: sector byte address (24-bit, 512-aligned)
@@ -145,3 +137,45 @@ its source, monitor/boot.asm, with
 tools/build_demo_disk.py): it paints the framebuffer,
 banners the text shadow, and reads sector 1 through
 the registers to prove the path.
+
+## Real Disk Images (Disk II)
+
+A machine can also boot a **real** Apple II disk image
+— a `.dsk` file of exactly 143,360 bytes (35 tracks ×
+16 sectors × 256 bytes, DOS logical order). Booting one
+enters the machine's Apple-compat profile: the image
+becomes a nibble stream behind an emulated slot-6 Disk
+II controller, and the machine boots through a
+clean-room card firmware at $C600 (ours —
+`monitor/disk2boot.asm`, no Apple code) exactly the way
+period software expects:
+
+- $C0E0-$C0E7: stepper phases (the head moves in
+  half-tracks, recalibration clamps at track 0)
+- $C0E8/$C0E9: motor off / on
+- $C0EC: the read register — a stream byte presents
+  with bit 7 set only in the last cycles of its
+  32-cycle period at 1 MHz, so a BPL poll loop consumes
+  exactly one byte per read (the RWTS contract)
+- The stream itself: self-sync gaps, address fields
+  (D5 AA 96, odd/even-encoded volume/track/sector/
+  checksum), data fields (D5 AA AD, 6-and-2 GCR,
+  XOR-chained), DOS 3.3 sector skew
+
+The card firmware's BOOT entry builds a GCR decode
+table in RAM, recalibrates, and reads sector 0 to $0800
+through the stream; its READSECT entry ($C610: A =
+sector, Y = destination page) is the same call the
+period boot code makes. The Apple text page ($0400) is
+the display in this profile — the host renders it
+host-side (the Bux framebuffer span is ordinary RAM to
+Apple software; the boot sector itself lives in it).
+
+`tools/build_test_dsk.py` builds the proof image
+`tools/test-dsk/test-dos.dsk`: our own guest boot
+sector, in the real format, driving the emulated
+hardware the standard way — it banners the text page
+and pulls sector 1 in through READSECT. The native
+suite carries the end-to-end test
+(`real_image_boots_and_reads_sector_one`). The drive
+is read-only in this version; writes are later work.
