@@ -250,3 +250,23 @@ pub extern "C" fn ultima_boot_disk(idx: usize) -> u32 {
     });
     ok
 }
+
+/// Boot machine `idx` from the staged bytes as a REAL
+/// Disk II image (exactly 143,360 bytes): the machine
+/// enters the Apple-compat profile and boots through
+/// the emulated slot-6 controller and the clean-room
+/// $C600 card firmware. Returns 0 on success, 1 when
+/// the staged image is not a .dsk-sized image.
+#[no_mangle]
+pub extern "C" fn ultima_boot_real(idx: usize) -> u32 {
+    let bytes = DSTAGE.with(|s| s.borrow().clone());
+    let mut ok = 1;
+    BOX.with(|b| {
+        if let Some(bux) = b.borrow_mut().as_mut() {
+            if idx < bux.machines.len() && bux.machines[idx].boot_real(&bytes) {
+                ok = 0;
+            }
+        }
+    });
+    ok
+}

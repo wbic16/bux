@@ -52,6 +52,11 @@ pub struct Cpu6502 {
     /// Pages written since the last take_dirty_pages
     /// (recorder plumbing; not part of the snapshot).
     dirty: [u64; 8],
+    /// I/O tap: when enabled, every access to the
+    /// $C0xx page is recorded for the host (see the
+    /// Cpu trait). Off by default; observation only.
+    io_tap: bool,
+    io_events: Vec<(u16, bool)>,
     /// Level-sensitive IRQ input: true = asserted (line low).
     pub irq_line: bool,
     /// NMI input level: true = asserted. NMI is edge-triggered;
@@ -82,6 +87,8 @@ impl Cpu6502 {
             pc: 0,
             cycles: 0,
             dirty: [0; 8],
+            io_tap: false,
+            io_events: Vec::new(),
             irq_line: false,
             nmi_line: false,
             nmi_prev: false,
@@ -258,6 +265,9 @@ impl Cpu6502 {
             Mode::Imm => (self.fetch(ram), false),
             _ => {
                 let (addr, crossed) = self.addr_of(ram, mode);
+                if self.io_tap && (addr & 0xFF00) == 0xC000 {
+                    self.io_events.push((addr, false));
+                }
                 (ram[addr as usize], crossed)
             }
         }
@@ -1132,10 +1142,21 @@ impl Cpu6502 {
     fn mark(&mut self, addr: u16) {
         let page = (addr >> 8) as usize;
         self.dirty[page / 64] |= 1u64 << (page % 64);
+        if self.io_tap && (addr & 0xFF00) == 0xC000 {
+            self.io_events.push((addr, true));
+        }
     }
 }
 
 impl Cpu for Cpu6502 {
+    fn set_io_tap(&mut self, on: bool) {
+        self.io_tap = on;
+    }
+
+    fn take_io_events(&mut self) -> Vec<(u16, bool)> {
+        std::mem::take(&mut self.io_events)
+    }
+
     /// Execute whole instructions until the cycle budget is
     /// consumed; returns the cycles actually executed (whole
     /// instructions only, so a small overshoot is normal).

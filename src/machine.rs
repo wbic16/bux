@@ -43,6 +43,18 @@ pub trait Cpu {
     fn take_dirty_pages(&mut self) -> [u64; 8] {
         [u64::MAX; 8]
     }
+
+    /// Enable/disable the I/O tap: while enabled, the
+    /// core records every access it makes to the $C0xx
+    /// page as (address, is_write) for the host to drain
+    /// with take_io_events. Observation only — execution
+    /// is identical either way. Default: unsupported.
+    fn set_io_tap(&mut self, _on: bool) {}
+
+    /// Drain the I/O tap's recorded accesses.
+    fn take_io_events(&mut self) -> Vec<(u16, bool)> {
+        Vec::new()
+    }
     /// CPU name for status reports.
     fn name(&self) -> &'static str;
     /// Serialize the CPU's full execution state (registers,
@@ -126,6 +138,18 @@ pub struct Machine {
     ram: Vec<u8>,
     cpu: Box<dyn Cpu>,
     pub drive: Drive,
+    /// The Disk II drive (real-image line).
+    pub disk2: crate::disk2::Disk2,
+    /// Host-side frame for the compat profile: the
+    /// Apple text page is rendered here, NOT into guest
+    /// RAM — the Bux framebuffer span ($0200-$D400) is
+    /// ordinary RAM to Apple software (the boot sector
+    /// loads at $0800, inside it).
+    pub compat_fb: Vec<u8>,
+    /// Apple-compat profile: while true, the $C0xx
+    /// page is live hardware (Disk II latch + tap,
+    /// keyboard at $C000, text page rendered).
+    pub compat: bool,
     /// The S1977 SSD (8 MB @ 256 KB/s); persists across
     /// reboots, like any disk.
     pub ssd: crate::ssd::Ssd,
@@ -182,6 +206,9 @@ impl Machine {
             ram,
             cpu: Box::new(NopCpu { pc: 0 }),
             drive: Drive::blank(&format!("BUX{}", id)),
+            disk2: crate::disk2::Disk2::new(),
+            compat_fb: vec![0; SCREEN_W * SCREEN_H],
+            compat: false,
             ssd: crate::ssd::Ssd::blank(),
             ssd_xfer: None,
             flp_xfer: None,
@@ -292,6 +319,8 @@ impl Machine {
         }
         zero_workspace(&mut self.ram);
         self.load(load_addr, image);
+        self.compat = false;
+        self.disk2.motor_on = false;
         self.install_cpu6502();
         self.cycles = 0;
         self.key_queue.clear();
@@ -327,14 +356,19 @@ impl Machine {
         // one host frame still arrives key by key (EE 1868).
         let mut remaining = cycles;
         while remaining > 0 {
-            let slice = remaining.min(256);
+            let slice = if self.compat {
+                remaining.min(4)
+            } else {
+                remaining.min(256)
+            };
             self.ssd_sync(slice);
             self.flp_sync(slice);
             self.net_sync();
             self.aux_sync();
-            if self.ram[KBD_ADDR] & 0x80 == 0 {
+            let kbd = if self.compat { 0xC000 } else { KBD_ADDR };
+            if self.ram[kbd] & 0x80 == 0 {
                 if let Some(b) = self.key_queue.pop_front() {
-                    self.ram[KBD_ADDR] = b | 0x80;
+                    self.ram[kbd] = b | 0x80;
                 }
             }
             let consumed = self.cpu.run(&mut self.ram, slice);
@@ -342,7 +376,13 @@ impl Machine {
                 break;
             }
             self.cycles += consumed;
+            if self.compat {
+                self.compat_sync();
+            }
             remaining -= consumed.min(remaining);
+        }
+        if self.compat {
+            self.render_text_page();
         }
     }
 
@@ -479,6 +519,8 @@ impl Machine {
         self.load(BOOT_ADDR as u16, &sector);
         self.ram[0xFFFC] = (BOOT_ADDR & 0xFF) as u8;
         self.ram[0xFFFD] = (BOOT_ADDR >> 8) as u8;
+        self.compat = false;
+        self.disk2.motor_on = false;
         self.install_cpu6502();
         self.cycles = 0;
         self.key_queue.clear();
@@ -493,6 +535,103 @@ impl Machine {
         self.net_tx_rem = 0;
         self.dirty_host = [u64::MAX; 8];
         true
+    }
+
+    /// Insert a real-format disk image (.dsk, exactly
+    /// 143,360 bytes) into the Disk II drive.
+    pub fn insert_disk2(&mut self, image: &[u8]) -> bool {
+        self.disk2.insert(image)
+    }
+
+    /// Boot a real-format image the way the hardware
+    /// would: the card firmware goes in at $C600, the
+    /// reset vector points at it, the compat profile
+    /// turns the $C0xx page into live hardware, and the
+    /// firmware does the rest — motor, recalibration,
+    /// sector 0 to $0800, jump. Returns false (changing
+    /// nothing) for a wrong-sized image.
+    pub fn boot_real(&mut self, image: &[u8]) -> bool {
+        if !self.disk2.insert(image) {
+            return false;
+        }
+        zero_workspace(&mut self.ram);
+        for b in &mut self.ram[0x0400..0x0800] {
+            *b = 0xA0;
+        }
+        self.ram[0xC600..0xC600 + 512]
+            .copy_from_slice(crate::disk2::DISK2_BOOT_IMAGE);
+        self.ram[0xFFFC] = 0x00;
+        self.ram[0xFFFD] = 0xC6;
+        self.compat = true;
+        self.install_cpu6502();
+        self.cpu.set_io_tap(true);
+        self.cycles = 0;
+        self.key_queue.clear();
+        self.ssd_xfer = None;
+        self.flp_xfer = None;
+        self.dirty_host = [u64::MAX; 8];
+        self.compat_sync();
+        true
+    }
+
+    /// Per-slice compat housekeeping: drain the I/O
+    /// tap into the drive (stepper, motor) and the
+    /// keyboard strobe, then refresh the $C0EC read
+    /// latch for the next slice.
+    fn compat_sync(&mut self) {
+        let events = self.cpu.take_io_events();
+        for (addr, _write) in events {
+            match addr {
+                0xC0E0..=0xC0EF => self.disk2.io(addr, self.cycles),
+                0xC010 => {
+                    self.ram[0xC000] &= 0x7F;
+                }
+                _ => {}
+            }
+        }
+        self.ram[0xC0EC] = self.disk2.byte_at(self.cycles);
+    }
+
+    /// Render the Apple text page ($0400-$07FF, with
+    /// its interleaved line layout) into the
+    /// framebuffer using the monitor's own font: 40
+    /// columns of 7x8 cells map exactly onto the
+    /// 280x192 screen. Called per frame by the host
+    /// while the compat profile is active.
+    pub fn render_text_page(&mut self) {
+        if !self.compat {
+            return;
+        }
+        let w = SCREEN_W;
+        for b in &mut self.compat_fb[..w * SCREEN_H] {
+            *b = 0;
+        }
+        for row in 0..24 {
+            let line = 0x0400 + (row & 7) * 128 + (row >> 3) * 40;
+            for col in 0..40 {
+                let ch = self.ram[line + col];
+                let mut g = (ch & 0x7F) as usize;
+                if g < 0x20 {
+                    g += 0x40;
+                }
+                if !(0x20..=0x5F).contains(&g) {
+                    continue;
+                }
+                let glyph = crate::textfont::FONT[g - 0x20];
+                for y in 0..7 {
+                    let bits = glyph[y];
+                    if bits == 0 {
+                        continue;
+                    }
+                    let py = row * 8 + y;
+                    for x in 0..6 {
+                        if (bits >> (5 - x)) & 1 == 1 {
+                            self.compat_fb[py * w + col * 7 + x] = 0xFF;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn flp_sync(&mut self, cycle_budget: u64) {
@@ -578,7 +717,11 @@ impl Machine {
     /// The framebuffer: a window into RAM at FB_ADDR. What
     /// the machine's software draws is what the host blits.
     pub fn screen(&self) -> &[u8] {
-        &self.ram[FB_ADDR..FB_ADDR + SCREEN_W * SCREEN_H]
+        if self.compat {
+            &self.compat_fb
+        } else {
+            &self.ram[FB_ADDR..FB_ADDR + SCREEN_W * SCREEN_H]
+        }
     }
 
     pub fn key_input(&mut self, byte: u8) {

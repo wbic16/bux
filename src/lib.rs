@@ -22,6 +22,8 @@ pub mod monitor;
 pub mod mux;
 pub mod net;
 pub mod floppy;
+pub mod disk2;
+pub mod textfont;
 pub mod aux;
 pub mod delta;
 pub mod neverlost;
