@@ -509,6 +509,56 @@ impl Machine {
     /// stays resident above; the drive image persists.
     /// Returns false, changing nothing, when the inserted
     /// image is blank (all zeros — nothing to boot).
+    /// Hot-plug an SSD image: the bytes land in the
+    /// machine's SSD (zero-padded to the full 10 MB),
+    /// replacing whatever was there. The machine keeps
+    /// running; the SSD persists across reboots, as a
+    /// disk does. Rejects empty images and anything over
+    /// the drive's capacity.
+    pub fn insert_ssd(&mut self, image: &[u8]) -> bool {
+        if image.is_empty() || image.len() > crate::ssd::SSD_BYTES {
+            return false;
+        }
+        let mut img = vec![0u8; crate::ssd::SSD_BYTES];
+        img[..image.len()].copy_from_slice(image);
+        self.ssd.image = img;
+        self.ssd_xfer = None;
+        true
+    }
+
+    /// Boot from the SSD: the Bux disk-boot standard,
+    /// sourced from the SSD — sector 0 to $0800, reset
+    /// vector redirected, cold reset. Refuses a blank
+    /// SSD. The floppy and the Disk II image stay
+    /// inserted; only the boot source changes.
+    pub fn boot_ssd(&mut self) -> bool {
+        use crate::floppy::{BOOT_ADDR, SECTOR};
+        if self.ssd.image.iter().all(|&b| b == 0) {
+            return false;
+        }
+        zero_workspace(&mut self.ram);
+        let sector: Vec<u8> = self.ssd.image[..SECTOR].to_vec();
+        self.load(BOOT_ADDR as u16, &sector);
+        self.ram[0xFFFC] = (BOOT_ADDR & 0xFF) as u8;
+        self.ram[0xFFFD] = (BOOT_ADDR >> 8) as u8;
+        self.compat = false;
+        self.disk2.motor_on = false;
+        self.install_cpu6502();
+        self.cycles = 0;
+        self.key_queue.clear();
+        self.ssd_xfer = None;
+        self.flp_xfer = None;
+        self.net_inbox.clear();
+        self.net_txq.clear();
+        self.net_outbox.clear();
+        self.net_next_rx = 0;
+        self.net_next_tx = 0;
+        self.net_rx_rem = 0;
+        self.net_tx_rem = 0;
+        self.dirty_host = [u64::MAX; 8];
+        true
+    }
+
     pub fn boot_disk(&mut self) -> bool {
         use crate::floppy::{BOOT_ADDR, SECTOR};
         if self.drive.image.iter().all(|&b| b == 0) {
@@ -927,5 +977,45 @@ mod floppy_tests {
     fn boot_disk_refuses_a_blank_image() {
         let mut m = Machine::new(0);
         assert!(!m.boot_disk(), "a blank disk has nothing to boot");
+    }
+
+    #[test]
+    fn insert_ssd_limits_and_padding() {
+        use crate::ssd::SSD_BYTES;
+        let mut m = Machine::new(0);
+        assert!(!m.insert_ssd(&[]));
+        assert!(!m.insert_ssd(&vec![1u8; SSD_BYTES + 1]));
+        assert!(m.insert_ssd(&vec![1u8; 512]));
+        assert_eq!(m.ssd.image.len(), SSD_BYTES);
+        assert_eq!(m.ssd.image[0], 1);
+        assert_eq!(m.ssd.image[512], 0, "short images zero-pad");
+    }
+
+    #[test]
+    fn boot_ssd_refuses_a_blank_image() {
+        let mut m = Machine::new(0);
+        assert!(!m.boot_ssd(), "a blank SSD has nothing to boot");
+    }
+
+    #[test]
+    fn the_demo_ssd_boots_and_reads_sector_one() {
+        // The shipped demo SSD asset, end to end: sector
+        // 0 banners the shadow, then reads sector 1
+        // through the SSD registers into shadow row 1.
+        let img = std::fs::read("assets/demo-ssd.img").expect("demo ssd asset");
+        let mut m = Machine::new(0);
+        assert!(m.insert_ssd(&img));
+        assert!(m.boot_ssd());
+        m.run_cycles(200_000);
+        let row = |r: usize| -> String {
+            m.ram[0xD400 + r * 40..0xD400 + r * 40 + 40]
+                .iter()
+                .map(|&b| if b == 0 { ' ' } else { b as char })
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        };
+        assert_eq!(row(0), "BUX SSD BOOT - SECTOR 0 RUNNING");
+        assert_eq!(row(1), "SECTOR 1 READ VIA SSD REGISTERS");
     }
 }

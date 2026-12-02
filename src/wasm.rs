@@ -270,3 +270,38 @@ pub extern "C" fn ultima_boot_real(idx: usize) -> u32 {
     });
     ok
 }
+
+/// Hot-plug the staged bytes into machine `idx`'s SSD.
+/// The machine keeps running; the SSD persists across
+/// reboots. Returns 0 on success, 1 when the image is
+/// empty or over the 10 MB drive capacity.
+#[no_mangle]
+pub extern "C" fn ultima_ssd_commit(idx: usize) -> u32 {
+    let bytes = DSTAGE.with(|s| s.borrow().clone());
+    let mut ok = 1;
+    BOX.with(|b| {
+        if let Some(bux) = b.borrow_mut().as_mut() {
+            if idx < bux.machines.len() && bux.machines[idx].insert_ssd(&bytes) {
+                ok = 0;
+            }
+        }
+    });
+    ok
+}
+
+/// Boot machine `idx` from its SSD (the Bux disk-boot
+/// standard, sourced from the SSD: sector 0 to $0800,
+/// reset vector redirected, cold reset). Returns 0 on
+/// success, 1 when the SSD is blank.
+#[no_mangle]
+pub extern "C" fn ultima_ssd_boot(idx: usize) -> u32 {
+    let mut ok = 1;
+    BOX.with(|b| {
+        if let Some(bux) = b.borrow_mut().as_mut() {
+            if idx < bux.machines.len() && bux.machines[idx].boot_ssd() {
+                ok = 0;
+            }
+        }
+    });
+    ok
+}
