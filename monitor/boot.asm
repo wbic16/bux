@@ -2,7 +2,7 @@
 ; Proves the Boot Disk path end to end: paints a bright
 ; block on the framebuffer, writes its banner to the
 ; text shadow, then reads sector 1 through the floppy
-; registers ($DFE0-$DFE3, buffer $DE00) and copies its
+; registers ($DFE0-$DFE3, buffer $D900) and copies its
 ; first line into shadow row 1.
 ;
 ; Copyright (c) 2026 Phext, Inc. MIT license.
@@ -48,7 +48,7 @@ POLL:   LDA $DFE3
         BNE POLL
         ; Copy the sector's first 40 bytes to row 1.
         LDX #$00
-CPY:    LDA $DE00,X
+CPY:    LDA $D900,X
         STA $D428,X
         INX
         CPX #$28

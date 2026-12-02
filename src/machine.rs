@@ -757,6 +757,30 @@ mod floppy_tests {
     }
 
     #[test]
+    fn the_demo_disk_boots_and_reads_sector_one() {
+        // The shipped demo asset, end to end on the real
+        // core: sector 0 banners the shadow, then reads
+        // sector 1 through the floppy registers into
+        // shadow row 1.
+        let img = std::fs::read("assets/demo-disk.img").expect("demo disk asset");
+        let mut m = Machine::new(0);
+        assert!(m.insert_disk(&img));
+        assert!(m.boot_disk());
+        m.run_cycles(200_000);
+        let row = |r: usize| -> String {
+            m.ram[0xD400 + r * 40..0xD400 + r * 40 + 40]
+                .iter()
+                .map(|&b| if b == 0 { ' ' } else { b as char })
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        };
+
+        assert_eq!(row(0), "BUX DISK BOOT - SECTOR 0 RUNNING");
+        assert_eq!(row(1), "SECTOR 1 READ VIA FLOPPY REGISTERS");
+    }
+
+    #[test]
     fn boot_disk_refuses_a_blank_image() {
         let mut m = Machine::new(0);
         assert!(!m.boot_disk(), "a blank disk has nothing to boot");
