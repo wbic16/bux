@@ -171,6 +171,16 @@ pub struct Disk2 {
     /// make the read latch a pure function of the clock.
     pub base_cycle: u64,
     pub base_index: u64,
+    /// Absolute stream index of the last byte the guest
+    /// actually consumed (read at $C0EC while ready). The
+    /// stream holds at the first unconsumed byte once it
+    /// is ready — a buffered data register: a guest
+    /// slower than the drive's byte rate sees the byte
+    /// wait instead of streaming past unread. At the
+    /// native 1 MHz pacing, RWTS-style code consumes
+    /// inside every byte's window and the hold never
+    /// engages.
+    pub consumed: i64,
 }
 
 impl Disk2 {
@@ -182,6 +192,7 @@ impl Disk2 {
             motor_on: false,
             base_cycle: 0,
             base_index: 0,
+            consumed: -1,
         }
     }
 
@@ -198,6 +209,7 @@ impl Disk2 {
         self.motor_on = false;
         self.base_cycle = 0;
         self.base_index = 0;
+        self.consumed = -1;
         true
     }
 
@@ -210,13 +222,36 @@ impl Disk2 {
         (crate::CPU_HZ / 31_250).max(1)
     }
 
+    /// The first cycle at which absolute stream byte
+    /// `k` reads ready (bit 7 set): the last 8 cycles
+    /// of its window, or its whole window when the
+    /// period is shorter than 8 cycles.
+    fn ready_cycle(&self, k: u64) -> u64 {
+        let p = Self::byte_period();
+        self.base_cycle + (k - self.base_index + 1) * p - p.min(8)
+    }
+
+    /// The absolute stream index live at `cycle`,
+    /// before wrapping into the track. Buffered: the
+    /// index never advances past the first unconsumed
+    /// byte once that byte is ready.
+    fn abs_index_at(&self, cycle: u64) -> u64 {
+        if !self.motor_on || self.tracks.is_empty() {
+            return self.base_index;
+        }
+        let raw = self.base_index
+            + cycle.saturating_sub(self.base_cycle) / Self::byte_period();
+        let next = (self.consumed + 1).max(self.base_index as i64) as u64;
+        if raw > next && cycle >= self.ready_cycle(next) {
+            next
+        } else {
+            raw
+        }
+    }
+
     /// The stream index live at `cycle`.
     pub fn index_at(&self, cycle: u64) -> usize {
-        if !self.motor_on || self.tracks.is_empty() {
-            return (self.base_index as usize) % TRACK_NIBBLES;
-        }
-        let elapsed = cycle.saturating_sub(self.base_cycle) / Self::byte_period();
-        ((self.base_index + elapsed) as usize) % TRACK_NIBBLES
+        (self.abs_index_at(cycle) % TRACK_NIBBLES as u64) as usize
     }
 
     /// The byte the read register presents at `cycle`.
@@ -231,7 +266,14 @@ impl Disk2 {
             return 0;
         }
         let track = (self.half_track.clamp(0, 70) / 2) as usize;
-        let byte = self.tracks[track][self.index_at(cycle)];
+        let k = self.abs_index_at(cycle);
+        let byte = self.tracks[track][(k % TRACK_NIBBLES as u64) as usize];
+        let next = (self.consumed + 1).max(self.base_index as i64) as u64;
+        if k == next && cycle >= self.ready_cycle(k) {
+            // Held in the data register, ready, until
+            // the guest consumes it.
+            return byte;
+        }
         let elapsed = cycle.saturating_sub(self.base_cycle);
         let phase = elapsed % Self::byte_period();
         if phase + 8 >= Self::byte_period() {
@@ -244,7 +286,7 @@ impl Disk2 {
     /// Apply one I/O tap event (an access to $C0E0-$C0EF)
     /// at the given cycle. Track changes re-base the
     /// stream on the new track, preserving phase.
-    pub fn io(&mut self, addr: u16, cycle: u64) {
+    pub fn io(&mut self, addr: u16, write: bool, cycle: u64) {
         let off = (addr & 0x0F) as usize;
         match off {
             0x0..=0x7 => {
@@ -262,6 +304,14 @@ impl Disk2 {
             }
             0x8 => self.set_motor(false, cycle),
             0x9 => self.set_motor(true, cycle),
+            0xC => {
+                // A read of the data register that
+                // observes a ready byte consumes it;
+                // the stream may then advance past it.
+                if !write && self.byte_at(cycle) & 0x80 != 0 {
+                    self.consumed = self.abs_index_at(cycle) as i64;
+                }
+            }
             _ => {}
         }
     }
@@ -271,6 +321,7 @@ impl Disk2 {
         self.half_track = (self.half_track + dir).clamp(0, 70);
         self.base_cycle = cycle;
         self.base_index = idx;
+        self.consumed = idx as i64 - 1;
     }
 
     fn set_motor(&mut self, on: bool, cycle: u64) {
@@ -281,8 +332,10 @@ impl Disk2 {
             self.base_cycle = cycle;
             // base_index unchanged: the platter resumes
             // from where the stream left off.
+            self.consumed = self.base_index as i64 - 1;
         } else {
             self.base_index = self.index_at(cycle) as u64;
+            self.consumed = self.base_index as i64 - 1;
         }
         self.motor_on = on;
     }
@@ -291,6 +344,40 @@ impl Disk2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_reader_never_loses_a_byte() {
+        // A guest that polls the data register rarely
+        // still receives every byte in order: the
+        // stream holds each ready byte until it is
+        // consumed. Without the hold, a reader slower
+        // than the byte rate loses bytes irrecoverably.
+        let mut d = Disk2::new();
+        assert!(d.insert(&vec![0u8; DSK_BYTES]));
+        d.io(0xC0E9, true, 0); // motor on
+        let p = Disk2::byte_period();
+        // Byte 0 becomes ready late in its window.
+        let t0 = 10 * p;
+        assert_eq!(d.index_at(t0), 0);
+        assert_eq!(d.byte_at(t0) & 0x80, 0x80);
+        // Long past many windows, byte 0 is still the
+        // live byte — held, not streamed past.
+        let t1 = 10_000 * p;
+        assert_eq!(d.index_at(t1), 0);
+        assert_eq!(d.byte_at(t1), d.byte_at(t0));
+        // A poll that finds no ready byte consumes
+        // nothing (covered implicitly: every poll
+        // before readiness above was not a read), and
+        // a ready read consumes exactly that byte.
+        d.io(0xC0EC, false, t1);
+        assert_eq!(d.index_at(t1), 1);
+        assert_eq!(d.byte_at(t1) & 0x80, 0x80);
+        d.io(0xC0EC, false, t1);
+        assert_eq!(d.index_at(t1), 2);
+        // Writes to the register are not consumption.
+        d.io(0xC0EC, true, t1);
+        assert_eq!(d.index_at(t1), 2);
+    }
 
     #[test]
     fn data_field_roundtrips() {
@@ -395,15 +482,15 @@ mod compat_tests {
         let mut d = Disk2::new();
         assert!(d.insert(img));
         // Step in two half-tracks: coil 1 on, coil 2 on.
-        d.io(0xC0E3, 0);
+        d.io(0xC0E3, true, 0);
         assert_eq!(d.half_track, 1);
-        d.io(0xC0E5, 0);
+        d.io(0xC0E5, true, 0);
         assert_eq!(d.half_track, 2);
         // The firmware's recal: descending sweeps of
         // $C0E7..$C0E0 home the head to track 0.
         for _ in 0..24 {
             for a in (0xC0E0..=0xC0E7).rev() {
-                d.io(a, 0);
+                d.io(a, true, 0);
             }
         }
         assert_eq!(d.half_track, 0);

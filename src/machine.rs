@@ -632,7 +632,7 @@ impl Machine {
         let events = self.cpu.take_io_events();
         for (addr, _write) in events {
             match addr {
-                0xC0E0..=0xC0EF => self.disk2.io(addr, self.cycles),
+                0xC0E0..=0xC0EF => self.disk2.io(addr, _write, self.cycles),
                 0xC010 => {
                     self.ram[0xC000] &= 0x7F;
                 }
