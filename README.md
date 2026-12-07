@@ -137,6 +137,12 @@ its source, monitor/boot.asm, with
 tools/build_demo_disk.py): it paints the framebuffer,
 banners the text shadow, and reads sector 1 through
 the registers to prove the path.
+`assets/launch-disk.img` is the Bux Computers launch
+disk (tools/build_launch_disk.py; loader
+monitor/launchboot.asm): its program loads to $E000,
+clears the framebuffer, and draws the launch text
+with the monitor's own glyphs, one line at a time -
+the front door of the Ultima lab.
 
 ## Real Disk Images (Disk II)
 

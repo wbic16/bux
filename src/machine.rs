@@ -974,6 +974,34 @@ mod floppy_tests {
     }
 
     #[test]
+    fn the_launch_disk_draws_the_door() {
+        // The shipped launch asset, end to end: the
+        // loader stages the program at $E000 and the
+        // program draws the Bux Computers door into
+        // the framebuffer with the monitor's glyphs,
+        // mirroring each line into the text shadow.
+        let img = std::fs::read("assets/launch-disk.img").expect("launch disk asset");
+        let mut m = Machine::new(0);
+        assert!(m.insert_disk(&img));
+        assert!(m.boot_disk());
+        m.run_cycles(6_000_000);
+        let row = |r: usize| -> String {
+            m.ram[0xD400 + r * 40..0xD400 + r * 40 + 40]
+                .iter()
+                .map(|&b| if b == 0 { ' ' } else { b as char })
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        };
+        assert_eq!(row(0), "BUX COMPUTERS");
+        assert_eq!(row(2), "TIME MACHINES OF 1977A");
+        assert_eq!(row(5), "S1979  THE CLOCK PRODUCT");
+        assert_eq!(row(16), "PRESS ENTER TO ENTER THE LAB");
+        let lit = m.screen().iter().filter(|&&b| b > 0).count();
+        assert!(lit > 4000, "door text drawn: {lit} lit pixels");
+    }
+
+    #[test]
     fn boot_disk_refuses_a_blank_image() {
         let mut m = Machine::new(0);
         assert!(!m.boot_disk(), "a blank disk has nothing to boot");
