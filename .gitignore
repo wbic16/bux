@@ -2,3 +2,4 @@
 bux-frame.pgm
 *.dsk
 !tools/test-dsk/test-dos.dsk
+boxdist/

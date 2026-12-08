@@ -129,3 +129,31 @@ impl Bux {
         (SCREEN_W, SCREEN_H)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The box boots its full machine count and every
+    /// machine's framebuffer is addressable: distinct
+    /// memory, full 280x192, and cycles advancing on
+    /// every core. This is the shape the node-resident
+    /// box server (src/bin/boxserver.rs) relies on,
+    /// whatever count the current model year builds.
+    #[test]
+    fn box_boots_and_every_framebuffer_is_addressable() {
+        let mut bux = Bux::boot_monitor();
+        assert_eq!(bux.machines.len(), MACHINES);
+        bux.run(0.05);
+        let mut ptrs = Vec::new();
+        for m in &bux.machines {
+            let fb = m.screen();
+            assert_eq!(fb.len(), crate::machine::SCREEN_W * crate::machine::SCREEN_H);
+            assert!(m.cycles() > 0, "machine {} did not execute", m.id);
+            ptrs.push(fb.as_ptr() as usize);
+        }
+        ptrs.sort_unstable();
+        ptrs.dedup();
+        assert_eq!(ptrs.len(), MACHINES, "framebuffers alias each other");
+    }
+}
