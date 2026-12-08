@@ -593,6 +593,43 @@ impl BoxState {
     }
 }
 
+/// The most machine time one run tick may pay out after
+/// a stall. Beyond this the box resyncs to wall clock
+/// instead of bursting through a backlog: frame delivery
+/// is latest-wins, all the way down.
+const MAX_CATCHUP: Duration = Duration::from_millis(250);
+
+/// Cycles a powered machine owes for `elapsed` of wall
+/// time at `hz` × `rate` — the box's own clock, keyed to
+/// nothing else.
+fn cycles_due(elapsed: Duration, hz: u64, rate: f64) -> u64 {
+    let secs = elapsed.min(MAX_CATCHUP).as_secs_f64();
+    (hz as f64 * rate * secs) as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cycles_due_tracks_wall_clock() {
+        // One 60 fps frame of wall time at 1 MHz.
+        let per = cycles_due(Duration::from_micros(16_667), 1_000_000, 1.0);
+        assert!((16_600..=16_700).contains(&per), "got {per}");
+        // The rate multiplier scales linearly (the gate runs at 8x).
+        assert_eq!(cycles_due(Duration::from_millis(100), 500_000, 8.0), 400_000);
+        // No elapsed time, no cycles.
+        assert_eq!(cycles_due(Duration::ZERO, 1_000_000, 1.0), 0);
+    }
+
+    #[test]
+    fn cycles_due_caps_catchup() {
+        // A 30 s stall pays out one bounded tick, not a burst.
+        assert_eq!(cycles_due(Duration::from_secs(30), 1_000_000, 1.0), 250_000);
+        assert_eq!(cycles_due(Duration::from_secs(30), 500_000, 8.0), 1_000_000);
+    }
+}
+
 fn box_thread(cfg: Config, rx: Receiver<Req>) {
     let disk_image = cfg.disk.as_ref().and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
     if disk_image.is_empty() {
@@ -642,11 +679,22 @@ fn box_thread(cfg: Config, rx: Receiver<Req>) {
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
         }
         if last_run.elapsed() >= Duration::from_millis(16) {
+            // The box runs on wall clock, never on any
+            // viewer's cadence: requests and polls sample
+            // state, they never step it. Cycles owed are
+            // computed from the wall time actually elapsed
+            // since the last run, so a slow stream post on
+            // this thread delays the machines but cannot
+            // steal their time — up to the bounded catch-up
+            // in cycles_due.
+            let elapsed = last_run.elapsed();
             last_run = Instant::now();
             if st.physical.powered() {
-                let per = ((CPU_HZ as f64 * cfg.rate / 60.0) as u64).max(1);
-                for m in st.bux.machines.iter_mut() {
-                    m.run_cycles(per);
+                let per = cycles_due(elapsed, CPU_HZ, cfg.rate);
+                if per > 0 {
+                    for m in st.bux.machines.iter_mut() {
+                        m.run_cycles(per);
+                    }
                 }
             }
         }
